@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" width="960" height="350" font-family="Microsoft YaHei, PingFang SC, Segoe UI, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="350" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+  <text x="480" y="26" text-anchor="middle" font-size="14.5" font-weight="700" fill="#0f172a">MixController v3 完整闭环架构：目标导航层 + 双专家路由 + 50/500 Hz 运控</text>
+
+  <!-- Layer 1: GoalNavigator -->
+  <rect x="18" y="48" width="200" height="170" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+  <text x="118" y="70" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e3a8a">① 目标点导航层 (50 Hz)</text>
+  <text x="118" y="88" text-anchor="middle" font-size="10.5" fill="#1d4ed8">GoalNavigator</text>
+  <line x1="32" y1="96" x2="204" y2="96" stroke="#bfdbfe" stroke-width="1"/>
+  <text x="28" y="114" font-size="10" fill="#334155">• 输入: 目标点 (gx, gy[, yaw])</text>
+  <text x="28" y="130" font-size="10" fill="#334155">  + 实时位姿 /go2/odom</text>
+  <text x="28" y="148" font-size="10" fill="#334155">• Pure Pursuit 前瞻 (1.5 m)</text>
+  <text x="28" y="164" font-size="10" fill="#334155">• 地形感知包络 + 坑前预警减速</text>
+  <text x="28" y="180" font-size="10" fill="#334155">• Stall-Break 脱困脉冲 (0.45 s)</text>
+  <rect x="34" y="191" width="168" height="20" rx="4" fill="#dbeafe"/>
+  <text x="118" y="205" text-anchor="middle" font-size="10" font-weight="700" fill="#1e40af">输出: (vx, vy, wz)</text>
+
+  <!-- Obs Builder -->
+  <rect x="18" y="236" width="200" height="94" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.4"/>
+  <text x="118" y="256" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">统一 1075 维观测契约</text>
+  <text x="28" y="274" font-size="9.8" fill="#334155">• 本体 proprio: 45 维 + 4 帧历史</text>
+  <text x="28" y="290" font-size="9.8" fill="#334155">• 高程图: 2×25×17 @ 0.05 m (850)</text>
+  <text x="28" y="306" font-size="9.8" fill="#334155">• 足端局部网格: FK 4×25 (96 维)</text>
+  <text x="28" y="322" font-size="9.5" fill="#475569">两专家共享同构 1.31 MB .npz</text>
+
+  <!-- Arrow Nav -> Obs -->
+  <line x1="118" y1="218" x2="118" y2="236" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+
+  <!-- Layer 2: Skill Router -->
+  <rect x="252" y="128" width="188" height="148" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.8"/>
+  <text x="346" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#92400e">② 地形-动作路由器</text>
+  <text x="346" y="167" text-anchor="middle" font-size="10.2" fill="#b45309">TerrainSkillRouterV2</text>
+  <line x1="266" y1="175" x2="426" y2="175" stroke="#fde68a" stroke-width="1"/>
+  <text x="262" y="193" font-size="9.8" fill="#334155">• 仅检前向窗口 x ≥ 0.05 m</text>
+  <text x="262" y="209" font-size="9.8" fill="#334155">• 深坑(≥0.25m) + 孤岛双判据</text>
+  <text x="262" y="225" font-size="9.8" fill="#334155">• 非对称迟滞: 入 0.12s / 出 0.50s</text>
+  <text x="262" y="241" font-size="9.8" fill="#334155">• 常规地形 0.0% 误切率</text>
+  <text x="262" y="257" font-size="9.8" font-weight="700" fill="#92400e">• 0.10 s 线性动作平滑混合 α</text>
+
+  <!-- Obs -> Router -->
+  <path d="M 218 282 L 236 282 L 236 202 L 252 202" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- Feedback mode Router -> Nav -->
+  <path d="M 346 128 L 346 82 L 218 82" fill="none" stroke="#d97706" stroke-width="1.4" stroke-dasharray="5,3" marker-end="url(#arrow-orange)"/>
+  <text x="284" y="75" text-anchor="middle" font-size="9.2" fill="#b45309">active_expert &amp; pit_frac 反馈</text>
+
+  <!-- Layer 3: Dual Experts -->
+  <!-- Expert 1 -->
+  <rect x="478" y="54" width="222" height="118" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <text x="589" y="75" text-anchor="middle" font-size="12" font-weight="700" fill="#065f46">③ Expert 1: 通用复杂地形</text>
+  <text x="589" y="91" text-anchor="middle" font-size="9.8" fill="#047857">go2_expert_rough_v1_3k.npz</text>
+  <line x1="490" y1="98" x2="688" y2="98" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="488" y="114" font-size="9.6" fill="#334155">• 11cm 上下楼梯 / 碎石 / 斜坡 / 60N 抗推</text>
+  <text x="488" y="130" font-size="9.6" fill="#334155">• 纯净标准 19 项奖励，0% 梅花桩污染</text>
+  <text x="488" y="146" font-size="9.6" fill="#334155">• 步态自然: air 44–47%, lim 1.2–10%</text>
+  <text x="488" y="162" font-size="9.6" font-weight="700" fill="#065f46">• 稳态速度跟踪 vx 92–99%</text>
+
+  <!-- Expert 2 -->
+  <rect x="478" y="198" width="222" height="128" rx="8" fill="#fff7ed" stroke="#ea580c" stroke-width="1.8"/>
+  <text x="589" y="219" text-anchor="middle" font-size="12" font-weight="700" fill="#9a3412">③ Expert 2: 30×30 cm 梅花桩</text>
+  <text x="589" y="235" text-anchor="middle" font-size="9.8" fill="#c2410c">go2_expert_stones_v6_5700.npz</text>
+  <line x1="490" y1="242" x2="688" y2="242" stroke="#fed7aa" stroke-width="1"/>
+  <text x="488" y="258" font-size="9.6" fill="#334155">• BeamDojo Soft→Hard + 2D 交错桩</text>
+  <text x="488" y="274" font-size="9.6" fill="#334155">• 接触门控落足惩罚 + 停滞终止</text>
+  <text x="488" y="290" font-size="9.6" fill="#334155">• 强化航向微调: 容忍 |wz| ≤ 0.35</text>
+  <text x="488" y="306" font-size="9.6" font-weight="700" fill="#9a3412">• 15 排困难桩零摔倒平台到平台通关</text>
+
+  <!-- Router -> Experts -->
+  <path d="M 440 182 L 460 182 L 460 112 L 478 112" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+  <path d="M 440 222 L 460 222 L 460 262 L 478 262" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#arrow-orange)"/>
+
+  <!-- Layer 4: Blend + Safety + 500Hz -->
+  <rect x="738" y="96" width="204" height="174" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-width="1.8"/>
+  <text x="840" y="118" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">④ 混合与安全监督层</text>
+  <line x1="752" y1="126" x2="928" y2="126" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="748" y="145" font-size="9.8" fill="#334155">• 动作混合:</text>
+  <text x="756" y="161" font-size="9.8" font-weight="700" fill="#1e3a8a">q_des = (1-α)·q₁ + α·q₂</text>
+  <text x="748" y="180" font-size="9.8" fill="#334155">• HealthMonitor (L0–L3)</text>
+  <text x="748" y="196" font-size="9.8" fill="#334155">• SafetySupervisor 限幅保护</text>
+  <text x="748" y="212" font-size="9.8" fill="#334155">• 500 Hz 零阶保持 PD 下发</text>
+  <text x="748" y="228" font-size="9.8" fill="#334155">  (kp=20, kd=1, 延迟 1 拍)</text>
+  <rect x="754" y="239" width="172" height="22" rx="4" fill="#0f172a"/>
+  <text x="840" y="254" text-anchor="middle" font-size="9.8" font-weight="700" fill="#f8fafc">MuJoCo / ROS 2 / Unitree Go2</text>
+
+  <!-- Experts -> Blend -->
+  <path d="M 700 112 L 718 112 L 718 162 L 738 162" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 700 262 L 718 262 L 718 202 L 738 202" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#arrow)"/>
+</svg>

@@ -139,6 +139,15 @@ def build_policy_controller(cfg: dict, sim: Go2Sim, cli_cmd=None, linvel=None,
     if not npz:
         raise SystemExit("--controller policy 需要 config 里的 policy.npz")
     npz_path = npz if os.path.isabs(npz) else os.path.join(PROJECT_ROOT, npz)
+    # 产物分两族：brax MLP（绝对关节目标，91/243 维）与 parkour 三支路（相对 home，460 维）。
+    # 这里按 npz 内容分派，配置文件不用改。
+    from ros2_controller.mix_v2 import MixControllerV2, MixObsBuilderV2, MixPolicyV2
+    if MixPolicyV2.is_mix_v2_npz(npz_path):
+        return build_mix_v2_controller(cfg, sim, cli_cmd, npz_path, scan_holder=scan_holder)
+    from ros2_controller.parkour import ParkourPolicy
+    if ParkourPolicy.is_parkour_npz(npz_path):
+        return build_parkour_controller(cfg, sim, cli_cmd, npz_path,
+                                        linvel=linvel, scan_holder=scan_holder)
     policy = NumpyMLPPolicy.from_npz(npz_path)
     meta = load_policy_meta(npz_path)
     if meta and int(meta.get("obs_dim", policy.obs_dim)) != policy.obs_dim:
@@ -333,6 +342,201 @@ def build_policy_controller(cfg: dict, sim: Go2Sim, cli_cmd=None, linvel=None,
     return ctrl
 
 
+def build_mix_v2_controller(cfg: dict, sim: Go2Sim, cli_cmd, npz_path: str, scan_holder=None):
+    """MixController v2 (50Hz CENet + 2-ch Scan CNN, action_scale=0.25, self-describing npz).
+
+    If ``policy.stones_npz`` is configured (or passed via ``--stones-policy``),
+    automatically wraps both experts in ``TerrainSkillRouterV2``.
+    """
+    from ros2_controller.mix_v2 import MixControllerV2, MixObsBuilderV2, MixPolicyV2, yaw_from_quat
+
+    p = dict(cfg.get("policy") or {})
+    pol = MixPolicyV2.from_npz(npz_path)
+    stones_npz = p.get("stones_npz")
+    if stones_npz:
+        from ros2_controller.skill_router import TerrainSkillRouterV2
+        stones_path = stones_npz if os.path.isabs(stones_npz) else os.path.join(PROJECT_ROOT, stones_npz)
+        pol = TerrainSkillRouterV2(pol, MixPolicyV2.from_npz(stones_path))
+        print("[ctrl] 双专家路由 = TerrainSkillRouterV2 (rough=%s | stones=%s)"
+              % (os.path.relpath(npz_path, PROJECT_ROOT), os.path.relpath(stones_path, PROJECT_ROOT)))
+    command = list(cli_cmd) if cli_cmd is not None else list(p.get("command", (0.5, 0, 0)))
+    tr_robot = p.get("train_robot", cfg.get("robot", "go2"))
+    tr = (cfg.get("robots") or {}).get(tr_robot) or {}
+    home_q = np.asarray(tr.get("home_q"), dtype=np.float64)
+    if home_q.size != 12:
+        raise SystemExit("config 缺 robots.%s.home_q" % tr_robot)
+    builder = MixObsBuilderV2(pol, home_q, command=command)
+    train_xml = os.path.join(PROJECT_ROOT, tr.get("scene_flat") or os.path.join(cfg["model_dir"], "scene.xml"))
+    jlo, jhi = joint_ranges(train_xml)
+    hsrc = str(p.get("height_scan_source", "raycast"))
+    scan_fn = None
+    max_dist = float(pol.layout["scan"]["max_distance"])
+    if hsrc == "raycast":
+        import mujoco
+
+        gxy = builder.scan_grid()
+        n = gxy.shape[0]
+        _gid = np.zeros(1, dtype=np.int32)
+        _vec = np.array([0.0, 0.0, -1.0])
+        _robot_bodies = set()
+        _body_of_geom = None
+        if sim is not None:
+            _robot_bodies.add(sim.base_body)
+            for _b in range(sim.model.nbody):
+                _p = int(sim.model.body_parentid[_b])
+                while _p > 0:
+                    if _p == sim.base_body:
+                        _robot_bodies.add(_b)
+                        break
+                    _p = int(sim.model.body_parentid[_p])
+            _body_of_geom = np.asarray(sim.model.geom_bodyid, dtype=int)
+
+        def scan_fn(state, t, _sim=sim, _g=gxy, _n=n, _rb=_robot_bodies, _bog=_body_of_geom):  # noqa: ANN001
+            if _sim is None:
+                return None, None
+            b = np.asarray(_sim.data.xpos[_sim.base_body], dtype=np.float64)
+            yaw = yaw_from_quat(_sim.data.xquat[_sim.base_body])
+            c, s = np.cos(yaw), np.sin(yaw)
+            dist = np.zeros(_n, dtype=np.float64)
+            mask = np.zeros(_n, dtype=np.float64)
+            z_above = 2.0
+            for i in range(_n):
+                pnt = np.array([b[0] + c * _g[i, 0] - s * _g[i, 1],
+                                b[1] + s * _g[i, 0] + c * _g[i, 1], b[2] + z_above])
+                total_d = 0.0
+                for _ in range(8):
+                    d = mujoco.mj_ray(_sim.model, _sim.data, pnt, _vec, None, 1, -1, _gid)
+                    if d < 0.0 or total_d + d > max_dist:
+                        break
+                    g = int(_gid[0])
+                    total_d += d
+                    if g >= 0 and (_bog is None or int(_bog[g]) not in _rb):
+                        dist[i] = total_d - z_above
+                        mask[i] = 1.0
+                        break
+                    step = 0.02
+                    pnt[2] -= d + step
+                    total_d += step
+            return dist, mask
+    elif hsrc == "topic" and scan_holder is not None:
+        def scan_fn(state, t, _h=scan_holder):  # noqa: ANN001
+            data = _h.get("data")
+            if data is None:
+                return None, None
+            arr = np.asarray(data, dtype=np.float64).reshape(-1)
+            return (None, None) if arr.size != builder.scan_n else (arr, np.ones(builder.scan_n))
+
+    kp = float(pol.layout["action"]["pd_gain"]["kp"])
+    kd = float(pol.layout["action"]["pd_gain"]["kd"])
+    delay = int(p.get("action_delay_steps", pol.layout["action"].get("deploy_delay_steps", 1)))
+    return MixControllerV2(
+        pol, builder, jlo, jhi, kp=kp, kd=kd, action_delay_steps=delay,
+        prepose_s=float(p.get("prepose_s", 1.0)), scan_fn=scan_fn,
+    )
+
+
+def build_parkour_controller(cfg: dict, sim: Go2Sim, cli_cmd, npz_path: str,
+                             linvel=None, scan_holder=None):
+    """Parkour 档：460 维观测（布局驱动）+ ``q_des = q_home + a``。
+
+    与 91 维档的三处差别都在模型接口上，不在控制环上：
+      * 扫描要**米 + mask**（不是 ×5 后的特征），未知格高度填 0；
+      * 需要四足在 yaw 对齐机体系下的位置（foot_prior + 腿式里程计）；
+      * 动作先换回机顺序再加 home（``policy.action_perm``）。
+    """
+    from signal_io.estimator import LegKinematics
+    from ros2_controller.parkour import (HM_NX, HM_NY, SCAN_MAX_DISTANCE,
+                                         ParkourController, ParkourObsBuilder,
+                                         ParkourPolicy, yaw_from_quat)
+
+    p = dict(cfg.get("policy") or {})
+    pol = ParkourPolicy.from_npz(npz_path)
+    command = list(cli_cmd) if cli_cmd is not None else list(p.get("command", (0.5, 0, 0)))
+    tr_robot = p.get("train_robot", cfg.get("robot", "go2"))
+    tr = (cfg.get("robots") or {}).get(tr_robot) or {}
+    home_q = np.asarray(tr.get("home_q"), dtype=np.float64)
+    if home_q.size != 12:
+        raise SystemExit("config 缺 robots.%s.home_q" % tr_robot)
+    scan_base = float(tr.get("scan_base", 0.268))
+    builder = ParkourObsBuilder(pol.layout, home_q, command=command,
+                               scan_h0=scan_base, policy=pol)
+    kin = LegKinematics(robot_body_xml(cfg))
+    _tr_rb = tr
+    train_xml = os.path.join(PROJECT_ROOT, _tr_rb.get("scene_flat")
+                             or os.path.join(cfg["model_dir"], "scene.xml"))
+    jlo, jhi = joint_ranges(train_xml)
+
+    hsrc = str(p.get("height_scan_source", "leg_fk"))
+    scan_fn = None
+    if hsrc == "raycast":
+        import mujoco
+
+        gxy = builder.scan_grid()
+        n = gxy.shape[0]
+        _gid = np.zeros(1, dtype=np.int32)
+        _vec = np.array([0.0, 0.0, -1.0])
+
+        def scan_fn(state, t, _sim=sim, _g=gxy, _n=n):  # noqa: ANN001
+            if _sim is None:
+                return None
+            b = np.asarray(_sim.data.xpos[_sim.base_body], dtype=np.float64)
+            yaw = yaw_from_quat(_sim.data.xquat[_sim.base_body])
+            c, s = np.cos(yaw), np.sin(yaw)
+            hit = np.full(_n, np.inf)
+            for i in range(_n):
+                pnt = np.array([b[0] + c * _g[i, 0] - s * _g[i, 1],
+                                b[1] + s * _g[i, 0] + c * _g[i, 1], b[2]])
+                d = mujoco.mj_ray(_sim.model, _sim.data, pnt, _vec, None, 1,
+                                  _sim.base_body, _gid)
+                if d >= 0.0:
+                    hit[i] = d
+            mask = (np.isfinite(hit) & (hit <= SCAN_MAX_DISTANCE)).astype(np.float64)
+            return np.where(np.isfinite(hit), hit, 0.0) - scan_base, mask
+
+    elif hsrc == "topic":
+        if scan_holder is None:
+            raise SystemExit("--scan topic 需要 /perception/height_scan 订阅")
+
+        def scan_fn(state, t, _h=scan_holder):  # noqa: ANN001
+            data = _h.get("data")
+            if data is None:
+                return None
+            arr = np.asarray(data, dtype=np.float64).reshape(-1)
+            return (None, None) if arr.size != builder.scan_n else (arr, None)
+    else:
+        # leg_fk：用接触腿正运动学估一个离地高度，所有格填同一个值（平地近似）
+        def scan_fn(state, t, _kin=kin, _h0=scan_base, _n=builder.scan_n):  # noqa: ANN001
+            q = np.asarray(state.q12(), dtype=np.float64)
+            p = _kin.foot_positions_body(q)
+            ff = np.asarray(state.foot_force, dtype=np.float64).reshape(4)
+            z = -p[:, 2] + 0.023
+            c = ff > 30.0
+            zc = float(np.median(z[c])) if c.any() else float(z.min())
+            return np.full(_n, float(np.clip(zc - _h0, -0.35, 0.35))), np.ones(_n)
+
+    ctrl = ParkourController(
+        pol, builder, kin=kin, scan_fn=scan_fn,
+        kp=float(p.get("kp", 20.0)), kd=float(p.get("kd", 1.0)),
+        joint_lo=jlo, joint_hi=jhi,
+        action_clip=bool(p.get("action_clip_to_train_joint_range", True)),
+        action_delay_steps=int(p.get("action_delay_steps", 0)),
+        ramp_s=float(p.get("ramp_s", 0.0)), start_delay_s=float(p.get("start_delay_s", 0.0)),
+        prepose_s=float(p.get("prepose_s", 1.5)),
+        prepose_kp=float(p.get("prepose_kp", p.get("kp", 20.0))),
+        prepose_kd=float(p.get("prepose_kd", p.get("kd", 1.0))))
+    print("[ctrl] 策略      = %s | parkour 三支路 | obs_dim %d | 动作 %d 维（相对 home）"
+          % (os.path.relpath(npz_path, PROJECT_ROOT), pol.obs_dim, pol.action_dim))
+    print("[ctrl] 关节腿序  = policy %s -> robot %s | perm=%s"
+          % (pol.layout.orders["joint_segments"], pol.layout.orders["deployment_joint_order"],
+             pol.action_perm.tolist()))
+    print("[ctrl] obs home  = %s | scan.h0 = %.3f | 扫描 %dx%d | 高程来源 %s"
+          % (np.round(home_q, 3), scan_base, builder.scan_nx, builder.scan_ny, hsrc))
+    print("[ctrl] 指令      = %s | kp/kd = %.1f/%.2f | 动作延迟 %d 拍"
+          % (command, float(p.get("kp", 20.0)), float(p.get("kd", 1.0)),
+             int(p.get("action_delay_steps", 0))))
+    return ctrl
+
+
 def build_controller(name: str, cfg: dict, sim: Go2Sim, cli_cmd=None, linvel=None,
                      scan_holder=None):
     """按 --controller 选择控制器实现（真机首次上机建议 zero/stand）。
@@ -393,12 +597,30 @@ def main() -> int:
     ap.add_argument("--publish-debug", action="store_true",
                     help="发布 /go2/controller/{obs,action,info}（观察器需要；仅 ROS 2）")
     ap.add_argument("--policy-profile", default=None,
-                    help="策略档：auto（默认，按 --robot 选）/ go2 / go2_v33d / go2_v29c ...")
+                    help="策略档：auto（默认，按 --robot 选）/ go2 / go2_mix_v2 / go2_mix_dual ...")
+    ap.add_argument("--stones-policy", default=None,
+                    help="梅花桩专家 .npz 路径（启用 TerrainSkillRouterV2 双专家路由）")
+    ap.add_argument("--goal", type=float, nargs="+", default=None,
+                    help="目标点导航: X Y [YAW_RAD]，在 (vx, vy, wz) 之上启用闭环导航层")
+    ap.add_argument("--waypoints", default=None,
+                    help="多路点导航: 'x1,y1;x2,y2;...'（可选第3项为终点 yaw 弧度）")
+    ap.add_argument("--goal-topic", default=None,
+                    help="ROS 2 动态目标点话题（geometry_msgs/PoseStamped，如 /goal_pose）")
+    ap.add_argument("--odom-topic", default="/go2/odom",
+                    help="导航定位话题（nav_msgs/Odometry，与 run_sim.py --publish-sensors 对齐）")
+    ap.add_argument("--nav-max-vx", type=float, default=0.70,
+                    help="导航常规地形最大前向速度 (m/s)")
+    ap.add_argument("--nav-stones-vx", type=float, default=0.42,
+                    help="导航梅花桩模式最大前向速度 (m/s)")
+    ap.add_argument("--nav-pos-tol", type=float, default=0.20,
+                    help="导航目标到达位置容差 (m)")
     args = ap.parse_args()
 
     # ------------------------------------------------------------ 2) 配置 + scan 来源
     cfg = load_config(args.config, target=args.target,
                       overrides={"robot": args.robot, "policy_profile": args.policy_profile})
+    if args.stones_policy:
+        cfg.setdefault("policy", {})["stones_npz"] = args.stones_policy
     if args.transport:
         cfg["transport"]["name"] = args.transport
     if args.scan:
@@ -450,6 +672,68 @@ def main() -> int:
     # ------------------------------------------------------------ 6) 策略/控制器
     ctrl = build_controller(args.controller, cfg, sim, cli_cmd=args.cmd,
                             linvel=args.linvel, scan_holder=scan_holder)
+
+    # ------------------------------------------------------------ 6.5) 导航层（可选）
+    # 位于底层 (vx, vy, wz) 速度接口之上：根据位姿 (x, y, yaw) 与目标点闭环输出速度指令。
+    nav_ctrl = None
+    if args.goal is not None or args.waypoints is not None or args.goal_topic is not None:
+        from ros2_controller.navigator import (
+            GoalNavigator, NavConfig, NavigatedController, yaw_from_quat_wxyz,
+        )
+        nav_cfg = NavConfig(
+            max_vx=float(args.nav_max_vx),
+            stones_max_vx=float(args.nav_stones_vx),
+            pos_tol=float(args.nav_pos_tol),
+        )
+        navigator = GoalNavigator(nav_cfg)
+        if args.waypoints is not None:
+            navigator.set_waypoints(GoalNavigator.parse_waypoints_str(args.waypoints))
+        elif args.goal is not None:
+            if len(args.goal) == 2:
+                navigator.set_goal(args.goal[0], args.goal[1])
+            elif len(args.goal) == 3:
+                navigator.set_goal(args.goal[0], args.goal[1], args.goal[2])
+            else:
+                raise SystemExit("--goal 需要 2 个 (X Y) 或 3 个 (X Y YAW) 参数")
+
+        odom_holder = {"pose": None, "n": 0}
+        if cfg["transport"]["name"] == "ros2":
+            from nav_msgs.msg import Odometry
+
+            def _on_odom(msg, _h=odom_holder):  # noqa: ANN001
+                p = msg.pose.pose.position
+                q = msg.pose.pose.orientation
+                _h["pose"] = (float(p.x), float(p.y), yaw_from_quat_wxyz((q.w, q.x, q.y, q.z)))
+                _h["n"] += 1
+
+            tr.create_subscription(Odometry, args.odom_topic, _on_odom)
+            print("[ctrl] 导航定位   = %s (nav_msgs/Odometry)" % args.odom_topic)
+
+            if args.goal_topic:
+                from geometry_msgs.msg import PoseStamped
+
+                def _on_goal(msg, _nav=navigator):  # noqa: ANN001
+                    p = msg.pose.position
+                    q = msg.pose.orientation
+                    qn = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z
+                    gyaw = yaw_from_quat_wxyz((q.w, q.x, q.y, q.z)) if qn > 1e-6 else None
+                    _nav.set_goal(float(p.x), float(p.y), gyaw)
+                    print("[ctrl] 收到新目标点: (%.2f, %.2f%s)"
+                          % (p.x, p.y, "" if gyaw is None else f", yaw={gyaw:.2f}"))
+
+                tr.create_subscription(PoseStamped, args.goal_topic, _on_goal)
+                print("[ctrl] 动态目标   = %s (geometry_msgs/PoseStamped)" % args.goal_topic)
+        else:
+            print("[ctrl] ⚠ 导航层需要 --target sim_ros / real_ros 订阅 %s 提供 (x,y,yaw)" % args.odom_topic)
+
+        nav_ctrl = NavigatedController(
+            ctrl, navigator,
+            pose_fn=lambda _st, _t, _h=odom_holder: _h["pose"],
+            dt=cfg["control_dt"],
+        )
+        ctrl = nav_ctrl
+        print("[ctrl] 导航层     = GoalNavigator | 路点数=%d | rough_vx<=%.2f | stones_vx<=%.2f | tol=%.2fm"
+              % (len(navigator.waypoints), nav_cfg.max_vx, nav_cfg.stones_max_vx, nav_cfg.pos_tol))
 
     # ------------------------------------------------------------ 7) 健康层 + 安全层
     # 健康层：LowState 断流/NaN/姿态/电机 lost+温度+bit_flag -> L0..L3。
@@ -515,6 +799,16 @@ def main() -> int:
     summary["io"] = {"target": cfg["target"], "profile": dict(cfg["transport"])}
     summary["robot"] = cfg["robot"]
     summary["cmd_vel"] = list(args.cmd) if args.cmd is not None else (cfg.get("policy") or {}).get("command")
+    if nav_ctrl is not None and nav_ctrl.last_status is not None:
+        ns = nav_ctrl.last_status
+        summary["navigation"] = {
+            "state": ns.state,
+            "dist_m": round(ns.dist, 3),
+            "heading_err_rad": round(ns.heading_err, 3),
+            "goal_idx": ns.goal_idx,
+            "total_goals": ns.total_goals,
+            "mode": ns.mode,
+        }
     if debug is not None:
         summary["debug"] = debug.stats()
     print("[ctrl] summary =", json.dumps(summary, ensure_ascii=False))

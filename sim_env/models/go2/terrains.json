@@ -398,6 +398,33 @@
    "collision_overlap": 1.05,
    "collision_raycast_visible": true,
    "desc": "v32 混合地形课程: 5 条赛道 (入口平道+台阶+箱体区+碎石区), riser 0.02/0.04/0.06/0.08/0.10m"
+  },
+  {
+   "name": "stepping_stones",
+   "scene": "sim_env/models/go2/scene_terrain_stepping_stones.xml",
+   "kind": "flat",
+   "field_half": 0.0,
+   "hfield_half": 0.0,
+   "n_boxes": 0,
+   "desc": "梅花桩测试场 (标准): 40cm 桩宽 / 10cm 间隙 / ±4cm 错落 (原点平地起跑, 朝 +x 穿越)"
+  },
+  {
+   "name": "stepping_stones_hard",
+   "scene": "sim_env/models/go2/scene_terrain_stepping_stones_hard.xml",
+   "kind": "flat",
+   "field_half": 0.0,
+   "hfield_half": 0.0,
+   "n_boxes": 0,
+   "desc": "梅花桩测试场 (困难): 30cm 窄桩 / 16cm 间隙 / ±6cm 错落 (原点平地起跑, 朝 +x 穿越)"
+  },
+  {
+   "name": "stepping_stones_10cm",
+   "scene": "sim_env/models/go2/scene_terrain_stepping_stones_10cm.xml",
+   "kind": "flat",
+   "field_half": 0.0,
+   "hfield_half": 0.0,
+   "n_boxes": 0,
+   "desc": "小型高难度梅花桩: 10x10cm 桩面 / 12cm 间隙 / ±3cm 错落 (原点平地起跑, 朝 +x 穿越)"
   }
  ]
 }

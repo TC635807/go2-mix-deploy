@@ -1,0 +1,102 @@
+<mujoco model="go2 stepping stones">
+  <include file="go2.xml"/>
+
+  <statistic center="3.5 0 0.1" extent="6.0"/>
+
+  <visual>
+    <headlight diffuse="0.65 0.65 0.65" ambient="0.32 0.32 0.32" specular="0 0 0"/>
+    <rgba haze="0.12 0.18 0.26 1"/>
+    <global azimuth="-130" elevation="-22"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.28 0.45 0.65" rgb2="0.02 0.04 0.08" width="512" height="512"/>
+    <texture type="2d" name="pitfloor" builtin="checker" mark="edge" rgb1="0.10 0.14 0.20" rgb2="0.07 0.10 0.15"
+      markrgb="0.22 0.28 0.36" width="300" height="300"/>
+    <material name="pitfloor" texture="pitfloor" texuniform="true" texrepeat="10 10" reflectance="0.1"/>
+  </asset>
+
+  <worldbody>
+    <light pos="3 0 6" dir="0 0 -1" directional="true"/>
+    <geom name="floor" pos="0 0 -0.60" size="0 0 0.05" type="plane" material="pitfloor" friction="0.8 0.005 0.0001"/>
+    <!-- Start & finish platforms at z = 0 -->
+    <geom name="start_plat" type="box" pos="-0.40 0 -0.30" size="1.20 1.80 0.30" rgba="0.42 0.48 0.54 1" friction="0.8 0.005 0.0001"/>
+    <geom name="end_plat"   type="box" pos="9.36 0 -0.30"  size="1.50 1.80 0.30" rgba="0.38 0.54 0.44 1" friction="0.8 0.005 0.0001"/>
+
+    <geom name="stone_0" type="box" pos="1.110 -0.912 -0.288" size="0.150 0.150 0.312" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_1" type="box" pos="1.110 -0.476 -0.292" size="0.150 0.150 0.308" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_2" type="box" pos="1.110 -0.040 -0.322" size="0.150 0.150 0.278" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_3" type="box" pos="1.110 0.396 -0.323" size="0.150 0.150 0.277" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_4" type="box" pos="1.110 0.832 -0.291" size="0.150 0.150 0.309" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_5" type="box" pos="1.570 -0.832 -0.279" size="0.150 0.150 0.321" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_6" type="box" pos="1.570 -0.396 -0.318" size="0.150 0.150 0.282" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_7" type="box" pos="1.570 0.040 -0.317" size="0.150 0.150 0.283" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_8" type="box" pos="1.570 0.476 -0.287" size="0.150 0.150 0.313" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_9" type="box" pos="1.570 0.912 -0.302" size="0.150 0.150 0.298" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_10" type="box" pos="2.030 -0.912 -0.305" size="0.150 0.150 0.295" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_11" type="box" pos="2.030 -0.476 -0.309" size="0.150 0.150 0.291" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_12" type="box" pos="2.030 -0.040 -0.326" size="0.150 0.150 0.274" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_13" type="box" pos="2.030 0.396 -0.303" size="0.150 0.150 0.297" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_14" type="box" pos="2.030 0.832 -0.312" size="0.150 0.150 0.288" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_15" type="box" pos="2.490 -0.832 -0.307" size="0.150 0.150 0.293" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_16" type="box" pos="2.490 -0.396 -0.298" size="0.150 0.150 0.302" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_17" type="box" pos="2.490 0.040 -0.289" size="0.150 0.150 0.311" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_18" type="box" pos="2.490 0.476 -0.293" size="0.150 0.150 0.307" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_19" type="box" pos="2.490 0.912 -0.285" size="0.150 0.150 0.315" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_20" type="box" pos="2.950 -0.912 -0.329" size="0.150 0.150 0.271" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_21" type="box" pos="2.950 -0.476 -0.291" size="0.150 0.150 0.309" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_22" type="box" pos="2.950 -0.040 -0.297" size="0.150 0.150 0.303" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_23" type="box" pos="2.950 0.396 -0.279" size="0.150 0.150 0.321" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_24" type="box" pos="2.950 0.832 -0.274" size="0.150 0.150 0.326" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_25" type="box" pos="3.410 -0.832 -0.329" size="0.150 0.150 0.271" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_26" type="box" pos="3.410 -0.396 -0.280" size="0.150 0.150 0.320" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_27" type="box" pos="3.410 0.040 -0.315" size="0.150 0.150 0.285" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_28" type="box" pos="3.410 0.476 -0.293" size="0.150 0.150 0.307" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_29" type="box" pos="3.410 0.912 -0.284" size="0.150 0.150 0.316" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_30" type="box" pos="3.870 -0.912 -0.279" size="0.150 0.150 0.321" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_31" type="box" pos="3.870 -0.476 -0.274" size="0.150 0.150 0.326" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_32" type="box" pos="3.870 -0.040 -0.292" size="0.150 0.150 0.308" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_33" type="box" pos="3.870 0.396 -0.278" size="0.150 0.150 0.322" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_34" type="box" pos="3.870 0.832 -0.300" size="0.150 0.150 0.300" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_35" type="box" pos="4.330 -0.832 -0.316" size="0.150 0.150 0.284" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_36" type="box" pos="4.330 -0.396 -0.320" size="0.150 0.150 0.280" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_37" type="box" pos="4.330 0.040 -0.300" size="0.150 0.150 0.300" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_38" type="box" pos="4.330 0.476 -0.285" size="0.150 0.150 0.315" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_39" type="box" pos="4.330 0.912 -0.303" size="0.150 0.150 0.297" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_40" type="box" pos="4.790 -0.912 -0.289" size="0.150 0.150 0.311" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_41" type="box" pos="4.790 -0.476 -0.322" size="0.150 0.150 0.278" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_42" type="box" pos="4.790 -0.040 -0.272" size="0.150 0.150 0.328" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_43" type="box" pos="4.790 0.396 -0.302" size="0.150 0.150 0.298" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_44" type="box" pos="4.790 0.832 -0.280" size="0.150 0.150 0.320" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_45" type="box" pos="5.250 -0.832 -0.286" size="0.150 0.150 0.314" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_46" type="box" pos="5.250 -0.396 -0.283" size="0.150 0.150 0.317" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_47" type="box" pos="5.250 0.040 -0.307" size="0.150 0.150 0.293" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_48" type="box" pos="5.250 0.476 -0.323" size="0.150 0.150 0.277" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_49" type="box" pos="5.250 0.912 -0.303" size="0.150 0.150 0.297" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_50" type="box" pos="5.710 -0.912 -0.310" size="0.150 0.150 0.290" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_51" type="box" pos="5.710 -0.476 -0.306" size="0.150 0.150 0.294" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_52" type="box" pos="5.710 -0.040 -0.270" size="0.150 0.150 0.330" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_53" type="box" pos="5.710 0.396 -0.311" size="0.150 0.150 0.289" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_54" type="box" pos="5.710 0.832 -0.283" size="0.150 0.150 0.317" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_55" type="box" pos="6.170 -0.832 -0.320" size="0.150 0.150 0.280" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_56" type="box" pos="6.170 -0.396 -0.294" size="0.150 0.150 0.306" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_57" type="box" pos="6.170 0.040 -0.309" size="0.150 0.150 0.291" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_58" type="box" pos="6.170 0.476 -0.315" size="0.150 0.150 0.285" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_59" type="box" pos="6.170 0.912 -0.306" size="0.150 0.150 0.294" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_60" type="box" pos="6.630 -0.912 -0.274" size="0.150 0.150 0.326" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_61" type="box" pos="6.630 -0.476 -0.295" size="0.150 0.150 0.305" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_62" type="box" pos="6.630 -0.040 -0.299" size="0.150 0.150 0.301" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_63" type="box" pos="6.630 0.396 -0.282" size="0.150 0.150 0.318" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_64" type="box" pos="6.630 0.832 -0.300" size="0.150 0.150 0.300" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_65" type="box" pos="7.090 -0.832 -0.323" size="0.150 0.150 0.277" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_66" type="box" pos="7.090 -0.396 -0.322" size="0.150 0.150 0.278" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_67" type="box" pos="7.090 0.040 -0.287" size="0.150 0.150 0.313" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_68" type="box" pos="7.090 0.476 -0.302" size="0.150 0.150 0.298" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_69" type="box" pos="7.090 0.912 -0.317" size="0.150 0.150 0.283" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_70" type="box" pos="7.550 -0.912 -0.272" size="0.150 0.150 0.328" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_71" type="box" pos="7.550 -0.476 -0.314" size="0.150 0.150 0.286" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_72" type="box" pos="7.550 -0.040 -0.283" size="0.150 0.150 0.317" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_73" type="box" pos="7.550 0.396 -0.311" size="0.150 0.150 0.289" rgba="0.64 0.50 0.35 1" friction="0.8 0.005 0.0001"/>
+    <geom name="stone_74" type="box" pos="7.550 0.832 -0.285" size="0.150 0.150 0.315" rgba="0.74 0.58 0.40 1" friction="0.8 0.005 0.0001"/>
+  </worldbody>
+</mujoco>

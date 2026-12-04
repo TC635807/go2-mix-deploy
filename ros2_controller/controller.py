@@ -165,6 +165,22 @@ class PolicyController(BaseController):
         self.joint_lo = None if joint_lo is None else np.asarray(joint_lo, dtype=np.float64)
         self.joint_hi = None if joint_hi is None else np.asarray(joint_hi, dtype=np.float64)
         self.action_clip = bool(action_clip)
+        # 动作语义由策略自己声明（obs_layout.action.home_offset）：
+        #   False = 绝对关节目标（brax go2_walk 档，m.q = a）
+        #   True  = 相对训练 home 的偏移（parkour 档，m.q = q_home + a）
+        # 训练侧 soft_joint_pos_limit_factor=0.9 把 q_des 夹在「关节范围向内收 5%」；
+        # 裁剪作用在 q_des 上，且不裁 a（布局 action.policy_side_clip = null）。
+        self.home_offset = bool(getattr(policy, "home_offset", False))
+        # 策略动作是「policy 腿序」（训练 articulation 序 FL,FR,RL,RR），下发要换回机顺序。
+        # 换错会让 FL 的动作打到 FR 上（本轮第一版就这么倒的，见 reports/H §3）。
+        _ap = getattr(policy, "action_perm", None)
+        self.action_perm = None if _ap is None else np.asarray(_ap, dtype=int).reshape(-1)
+        self.soft_lo = None
+        self.soft_hi = None
+        if self.joint_lo is not None and self.joint_hi is not None:
+            rng = self.joint_hi - self.joint_lo
+            self.soft_lo = self.joint_lo + 0.05 * rng
+            self.soft_hi = self.joint_hi - 0.05 * rng
         self.ramp_s = float(ramp_s)
         self.start_delay_s = float(start_delay_s)
         self.linvel_fn = linvel_fn
@@ -303,12 +319,26 @@ class PolicyController(BaseController):
         self._scan = scan
         obs_vec, meta = self.obs.observe(state, t, base_lin_vel_world=vel, height_scan=scan)
         action = np.asarray(self.policy(obs_vec), dtype=np.float64).reshape(NUM_JOINT)
+        # commit 的是策略**原始输出**（布局 action.last_action.raw = a），不是 q_des
         self.obs.commit(action)
-        applied = action
-        if self.action_clip and self.joint_lo is not None and self.joint_hi is not None:
-            applied = np.clip(action, self.joint_lo, self.joint_hi)
-            if np.any(np.abs(applied - action) > 1e-9):
-                self.n_clamped += 1
+        if self.home_offset:
+            a_robot = action
+            if self.action_perm is not None:
+                a_robot = np.empty(NUM_JOINT, dtype=np.float64)
+                a_robot[self.action_perm] = action
+            applied = self.home_q + a_robot
+            if self.action_clip and self.soft_lo is not None:
+                clipped = np.clip(applied, self.soft_lo, self.soft_hi)
+                if np.any(np.abs(clipped - applied) > 1e-9):
+                    self.n_clamped += 1
+                applied = clipped
+        else:
+            applied = action
+            if self.action_clip and self.joint_lo is not None and self.joint_hi is not None:
+                clipped = np.clip(action, self.joint_lo, self.joint_hi)
+                if np.any(np.abs(clipped - action) > 1e-9):
+                    self.n_clamped += 1
+                applied = clipped
         for i in range(NUM_JOINT):
             m = cmd.motor_cmd[i]
             m.mode = 0x01
@@ -330,7 +360,9 @@ class PolicyController(BaseController):
         return None if self._scan is None else self._scan
 
     def stats(self) -> dict:
-        out = {"policy": getattr(self.policy, "name", "policy"), "n_calls": self.n_calls,
+        out = {"policy": getattr(self.policy, "name", "policy"),
+               "action_semantics": "q_home+a" if self.home_offset else "absolute",
+               "n_calls": self.n_calls,
                "prepose_s": self.prepose_s, "n_prepose": self.n_prepose,
                "n_action_clamped": self.n_clamped,
                "ramp_alpha": round(self._alpha, 3),

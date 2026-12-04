@@ -141,11 +141,44 @@
         -0.5,
         0.5
       ]
-    }
+    },
+    "action_delay_steps": 2,
+    "_action_delay_note": "训练侧动作项有 0-3 控制拍的指令延迟（ParkourJointPositionActionCfg.max_delay_steps=3，每个 env 在 reset 时抽一个固定值）。部署没有延迟会改变闭环相位：实测 MuJoCo 上 delay=0 -> base z 0.176 / vx 0.095，delay=2 -> z 0.209 / vx 0.309，而训练环境实测 z 0.208。故默认 2（训练分布的中位），可在 profile 里覆盖。"
   },
   "_policy_profile_note": "policy_profile=auto 时按当前 robot 选档 (go2 -> policy_profiles.go2); 2026-10-21 v29 起 go2 指向 v29c; 可用 --policy-profile go2_v25b 等指定档 (回退)",
   "policy_profile": "auto",
   "policy_profiles": {
+    "go2_mix_v2": {
+      "npz": "ros2_controller/policies/go2_mix_v2.npz",
+      "_npz_note": "MixController v2 Expert 1 (go2_expert_rough_v1_3k, 1075-dim CENet + 25x17@5cm Scan CNN + FootPatchEncoder, action_scale=0.25). Pure general complex terrain expert.",
+      "train_robot": "go2",
+      "kp": 20,
+      "kd": 1,
+      "command": [
+        0.6,
+        0,
+        0
+      ],
+      "height_scan_source": "raycast",
+      "action_delay_steps": 1,
+      "prepose_s": 1.0
+    },
+    "go2_mix_dual": {
+      "npz": "ros2_controller/policies/go2_expert_rough_v1_3k.npz",
+      "stones_npz": "ros2_controller/policies/go2_expert_stones_v1.npz",
+      "_npz_note": "Dual-Expert + TerrainSkillRouterV2 (Expert 1 rough + Expert 2 30x30cm stepping stones, 0% false switch on stairs/rough, smooth 0.10s action blending).",
+      "train_robot": "go2",
+      "kp": 20,
+      "kd": 1,
+      "command": [
+        0.5,
+        0,
+        0
+      ],
+      "height_scan_source": "raycast",
+      "action_delay_steps": 1,
+      "prepose_s": 1.0
+    },
     "go2": {
       "npz": "ros2_controller/policies/go2_walk_v33d.npz",
       "_npz_note": "[自动档, 2026-10-21 v33 交付] policy_profile=auto -> go2 -> v33d。v33d = 混合地形课程 mixed1 + 70/30 混合命令 + 20M 步 4 段 lr 阶梯衰减 (4e-5->2e-5->1e-5->5e-6)。台阶: 0.03m 上1级100%/上2级98%; 0.05m 上1级100%/上2级83%/存活95%; 0.08m 上1级34%(会摔, Go2 上限~0.10m)。warp 6s: hyb2 94.5 (v29c 93.2), stg1 82.0 (83.9), bg200 87.8 (85.4), rubble 96.9 (96.1), wide_h050 97.1 (81.5); CPU 48seed: 总存活 86.7% (v29c 87.5, 噪声内), 速度 0.323 (0.291), 位移 4.23m (3.72), 髋 q p95 44.4/29.7/26.2/40.8 (43.5/40.8/37.8/41.4); hyb2 81.2 (v29c 91.7), big1 79.2 (87.5) 略低, stg1/rubble 更好。回退: go2_v29c (上一交付, 最稳 hyb2) / go2_v32b (台阶专精前身) / go2_v25b",

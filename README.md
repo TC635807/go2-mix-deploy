@@ -130,8 +130,8 @@ ROS_DOMAIN_ID=0 ros2 launch ros2_ws/launch/real.launch.py controller:=policy dur
 ### 安装与自测
 
 ```bash
-git clone https://github.com/TC635807/mjx-go2-mujoco2ros2.git
-cd mjx-go2-mujoco2ros2
+git clone https://github.com/TC635807/go2-mix-deploy.git
+cd go2-mix-deploy
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
@@ -361,7 +361,7 @@ scripts/run_with_ros2.sh ros2_controller/run_controller.py --target real_ros \
 ## 🗂 仓库结构
 
 ```text
-mjx-go2-mujoco2ros2/
+go2-mix-deploy/
 ├── ros2_controller/            # 50 Hz 控制层（run_controller / controller / obs / policy / health / safety）
 │   └── policies/               # 26 档 profile 的部署产物：npz 权重 + json 元数据 + 可选 .equiv.npz
 ├── signal_io/                  # 消息、IO profile、节点、传输、估计器、感知、ROS2 传感器桥、域差注入
@@ -422,6 +422,22 @@ python sim/export_deploy_terrains.py
 | [`docs/go2-sim2real-references.md`](docs/go2-sim2real-references.md) | Go2 sim2real 实战项目调研（真机跑通的项目、通信/网络/雷达/安全做法与坑） |
 
 <a id="license"></a>
+
+## 🐕 parkour 三支路策略（460 维）
+
+除了原有的 brax MLP 档（绝对关节目标），本仓现在也能直接跑 Isaac Lab 训出来的
+parkour 产物（相对 home 的动作 + 460 维观测）：
+
+```bash
+MUJOCO_GL=glfw .venv/bin/python scripts/probe_parkour_go2.py \
+    --policy "/home/tc63/Issac Lab/go2-mix-train/runs/policy_s0_full.npz" \
+    --duration 8 --cmd 0.6 0 0 --train-noise --stochastic --video --out logs/parkour_run
+MUJOCO_GL=glfw .venv/bin/python scripts/viz_parkour_rollout.py --dir logs/parkour_run --scan-gif
+```
+
+`run_controller.py` 会按 npz 内容自动分派（`brax MLP` / `parkour`），配置不用改。
+三处模型接口差异（腿序、`q_des = q_home + a`、扫描要米+mask）见
+[docs/parkour_port.md](docs/parkour_port.md)。
 
 ## 📜 许可与致谢
 
