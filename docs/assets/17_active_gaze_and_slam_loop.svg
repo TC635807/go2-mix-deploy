@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 400" width="1040" height="400" font-family="Microsoft YaHei, PingFang SC, Segoe UI, sans-serif">
+  <defs>
+    <marker id="a-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="a-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+  </defs>
+
+  <rect width="1040" height="400" rx="11" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="520" y="27" text-anchor="middle" font-size="14.5" font-weight="700" fill="#0f172a">Sim2Real 核心三大闭环：PGO 闭环 SLAM &amp; 精确贴靠 · 逆方差信念 &amp; 眼在手精定位 · 无扰门禁 &amp; QP-WBC</text>
+
+  <!-- Loop 1: SLAM + Exact Docking -->
+  <rect x="20" y="46" width="320" height="334" rx="9" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="180" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="#065f46">闭环 ① PGO 闭环 SLAM 与精确 OBB 贴靠</text>
+  <line x1="34" y1="76" x2="326" y2="76" stroke="#a7f3d0" stroke-width="1"/>
+
+  <rect x="36" y="88" width="288" height="46" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="180" y="106" text-anchor="middle" font-size="10.2" font-weight="700" fill="#047857">3 环 LiDAR 自过滤 + 漂移腿式里程计</text>
+  <text x="180" y="123" text-anchor="middle" font-size="9.2" fill="#334155">同时保存原始近场障碍点云（零 8 cm 栅格虚胖）</text>
+
+  <line x1="180" y1="134" x2="180" y2="152" stroke="#059669" stroke-width="1.6" marker-end="url(#a-emerald)"/>
+
+  <rect x="36" y="152" width="288" height="76" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="180" y="170" text-anchor="middle" font-size="10.2" font-weight="700" fill="#047857">扫描匹配前端 + SE(2) PGO 闭环后端</text>
+  <text x="46" y="186" font-size="9.2" fill="#334155">• 退化感知 ESDF 匹配（仅匹配已观测静态障碍）</text>
+  <text x="46" y="200" font-size="9.2" fill="#334155">• 旋转不变闭环检测 + 位姿图优化 + 地图重建</text>
+  <text x="46" y="214" font-size="9.2" fill="#334155">• 同步修正 SemanticSceneGraph 历史路标</text>
+
+  <line x1="180" y1="228" x2="180" y2="246" stroke="#059669" stroke-width="1.6" marker-end="url(#a-emerald)"/>
+
+  <rect x="36" y="246" width="288" height="58" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="180" y="264" text-anchor="middle" font-size="10.2" font-weight="700" fill="#047857">巡航 / 贴靠分层避障 + 360° 前沿探索</text>
+  <text x="46" y="280" font-size="9.2" fill="#334155">• 贴靠用真实 0.70×0.35 m 矩形 OBB + 0.30 s 前瞻</text>
+  <text x="46" y="294" font-size="9.2" fill="#334155">• 抵达每新前沿点执行 360° 无遮挡全景扫描</text>
+
+  <rect x="36" y="318" width="288" height="46" rx="6" fill="#065f46"/>
+  <text x="180" y="336" text-anchor="middle" font-size="9.6" font-weight="700" fill="#ecfdf5">实测：厂区 4% 漂移闭环误差 2.5 cm</text>
+  <text x="180" y="352" text-anchor="middle" font-size="9.3" fill="#a7f3d0">消除 10–15 cm 空气墙，一次贴靠 r=0.64 m</text>
+
+  <!-- Loop 2: BeliefStore + Eye-in-Hand Refine -->
+  <rect x="360" y="46" width="320" height="334" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="520" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="#1e3a8a">闭环 ② 逆方差信念融合与眼在手精定位</text>
+  <line x1="374" y1="76" x2="666" y2="76" stroke="#bfdbfe" stroke-width="1"/>
+
+  <rect x="376" y="88" width="288" height="46" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="520" y="106" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1d4ed8">远 / 中距语义先验（带不确定度 std）</text>
+  <text x="520" y="123" text-anchor="middle" font-size="9.2" fill="#334155">远距 VLM std=6.8 cm → 中距 Active Gaze 3.2 cm</text>
+
+  <line x1="520" y1="134" x2="520" y2="152" stroke="#2563eb" stroke-width="1.6" marker-end="url(#a-blue)"/>
+
+  <rect x="376" y="152" width="288" height="76" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="520" y="170" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1d4ed8">BeliefStore 逆方差加权融合</text>
+  <text x="386" y="186" font-size="9.2" fill="#334155">• 按 w_new = var_old / (var_old + var_new) 融合</text>
+  <text x="386" y="200" font-size="9.2" fill="#334155">• 高精度近距观测自动主导，淘汰固定 50/50 拖尾</text>
+  <text x="386" y="214" font-size="9.2" fill="#334155">• 导航与操作仅消费实时 Belief，不吃陈旧快照</text>
+
+  <line x1="520" y1="228" x2="520" y2="246" stroke="#2563eb" stroke-width="1.6" marker-end="url(#a-blue)"/>
+
+  <rect x="376" y="246" width="288" height="58" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="520" y="264" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1d4ed8">pre-grasp 零 VLM 眼在手深度精定位</text>
+  <text x="386" y="280" font-size="9.2" fill="#334155">• 稳态 Stance 下距目标 13 cm 抓拍 wrist_cam</text>
+  <text x="386" y="294" font-size="9.2" fill="#334155">• 自动过滤自夹爪像素，融合 std=0.8 cm 直插合爪</text>
+
+  <rect x="376" y="318" width="288" height="46" rx="6" fill="#1e3a8a"/>
+  <text x="520" y="336" text-anchor="middle" font-size="9.6" font-weight="700" fill="#eff6ff">实测：11,078 点修正 2.0 cm 偏差</text>
+  <text x="520" y="352" text-anchor="middle" font-size="9.3" fill="#bfdbfe">0.45 kg / 8.4 cm 货箱一次满口抓起 (q=-1.14)</text>
+
+  <!-- Loop 3: ModeGuard + StanceQPWBC + Reactive BT -->
+  <rect x="700" y="46" width="320" height="334" rx="9" fill="#fff7ed" stroke="#d97706" stroke-width="1.6"/>
+  <text x="860" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="#92400e">闭环 ③ ModeGuard · QP-WBC · 反应式 BT</text>
+  <line x1="714" y1="76" x2="1006" y2="76" stroke="#fde68a" stroke-width="1"/>
+
+  <rect x="716" y="88" width="288" height="46" rx="6" fill="#ffffff" stroke="#fcd34d"/>
+  <text x="860" y="106" text-anchor="middle" font-size="10.2" font-weight="700" fill="#b45309">500 Hz Stance QP-WBC + 力矩残差观测</text>
+  <text x="860" y="123" text-anchor="middle" font-size="9.2" fill="#334155">24-DoF 耦合 IK + BoxQP 摩擦锥 + 无传感力估</text>
+
+  <line x1="860" y1="134" x2="860" y2="152" stroke="#d97706" stroke-width="1.6" marker-end="url(#a-amber)"/>
+
+  <rect x="716" y="152" width="288" height="76" rx="6" fill="#ffffff" stroke="#fcd34d"/>
+  <text x="860" y="170" text-anchor="middle" font-size="10.2" font-weight="700" fill="#b45309">ModeGuard 单轨无扰切换不变量</text>
+  <text x="726" y="186" font-size="9.2" fill="#334155">• UnifiedArmCommand 单轨 6D 导纳滤波</text>
+  <text x="726" y="200" font-size="9.2" fill="#334155">• 抬升/撤回强制从实测 fk(q_meas) 光滑起步</text>
+  <text x="726" y="214" font-size="9.2" fill="#334155">• SustainedForceMonitor 过滤单帧力尖峰 (40 ms)</text>
+
+  <line x1="860" y1="228" x2="860" y2="246" stroke="#d97706" stroke-width="1.6" marker-end="url(#a-amber)"/>
+
+  <rect x="716" y="246" width="288" height="58" rx="6" fill="#ffffff" stroke="#fcd34d"/>
+  <text x="860" y="264" text-anchor="middle" font-size="10.2" font-weight="700" fill="#b45309">10 Hz 非阻塞 BT + Inner-Monologue 恢复</text>
+  <text x="726" y="280" font-size="9.2" fill="#334155">• 每 0.10 s 交出控制权供安全守卫实时抢占</text>
+  <text x="726" y="294" font-size="9.2" fill="#334155">• 异常先折臂退 WBC，再切 RL 脱困或 VLM 重规划</text>
+
+  <rect x="716" y="318" width="288" height="46" rx="6" fill="#92400e"/>
+  <text x="860" y="336" text-anchor="middle" font-size="9.6" font-weight="700" fill="#fff7ed">实测：随机任务 ~20 s 一次通关（零重规划）</text>
+  <text x="860" y="352" text-anchor="middle" font-size="9.3" fill="#fde68a">厂区全流程 43.7 s 一次成功，全程零摔倒</text>
+</svg>

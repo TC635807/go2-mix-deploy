@@ -3,6 +3,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.env
 
 # 本机 ROS 2 工作区产物（源码 ros2_ws/src 入库）
 ros2_ws/build/
@@ -12,8 +13,9 @@ ros2_ws/log/
 # vendored SDK（体积大，按 docs/ros2-setup.md 获取）
 third_party/
 
-# 闭环 / 评测日志
+# 闭环 / 评测日志与录制视频产物
 logs/
+outputs/
 
 # 策略等价性回归样本（每个 4-5 MB；只在导出机器上生成）
 *.equiv.npz

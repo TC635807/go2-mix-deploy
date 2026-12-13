@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 610" width="1080" height="610" font-family="Microsoft YaHei, PingFang SC, Segoe UI, sans-serif">
+  <defs>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arr-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+    <marker id="arr-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0891b2"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1080" height="610" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.3"/>
+  <text x="540" y="28" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">Go2 + Z1 零先验解耦具身移动操作架构（embodied_arch v2）</text>
+  <text x="540" y="46" text-anchor="middle" font-size="10.5" fill="#475569">独立信念源 (BeliefStore) · 非阻塞反应式控制 (10 Hz Tick) · 无扰模式门禁 (ModeGuard) · 500 Hz 全身 Stance QP-WBC</text>
+
+  <!-- ==================== LAYER 1: VLM Task Planner & Grounding ==================== -->
+  <rect x="24" y="62" width="1032" height="80" rx="9" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8"/>
+  <rect x="36" y="72" width="182" height="60" rx="6" fill="#ede9fe"/>
+  <text x="127" y="96" text-anchor="middle" font-size="12" font-weight="700" fill="#5b21b6">Layer 1 · 认知规划层</text>
+  <text x="127" y="116" text-anchor="middle" font-size="9.8" fill="#6d28d9">vlm_planner.py (0.5–2 Hz)</text>
+
+  <rect x="232" y="72" width="268" height="60" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="366" y="90" text-anchor="middle" font-size="11" font-weight="700" fill="#4c1d95">自然语言规划与 Inner-Monologue 重规划</text>
+  <text x="242" y="107" font-size="9.5" fill="#334155">• VLMTaskPlanner (DeepSeek VLM / 离线兜底)</text>
+  <text x="242" y="122" font-size="9.5" fill="#334155">• 动态编译 ReactiveSequence 行为树与失败诊断</text>
+
+  <rect x="514" y="72" width="262" height="60" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="645" y="90" text-anchor="middle" font-size="11" font-weight="700" fill="#4c1d95">双引擎视觉锚定与旋正门控</text>
+  <text x="524" y="107" font-size="9.5" fill="#334155">• LightNav /ground 优先 + DeepSeek BBox 自动降级</text>
+  <text x="524" y="122" font-size="9.5" fill="#334155">• rectify_rgb_for_vlm 旋正 + 边缘幻觉/遮挡过滤</text>
+
+  <rect x="790" y="72" width="254" height="60" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="917" y="90" text-anchor="middle" font-size="11" font-weight="700" fill="#4c1d95">解耦契约（仅提供语义先验）</text>
+  <text x="800" y="107" font-size="9.5" fill="#334155">• 附带距离不确定度 pos_std_m 写入 BeliefStore</text>
+  <text x="800" y="122" font-size="9.5" fill="#334155">• 不直接控底盘/机械臂，零 GT 兜底</text>
+
+  <!-- ==================== LAYER 2: BeliefStore & Reactive BT ==================== -->
+  <rect x="24" y="160" width="1032" height="92" rx="9" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+  <rect x="36" y="170" width="182" height="72" rx="6" fill="#dbeafe"/>
+  <text x="127" y="196" text-anchor="middle" font-size="12" font-weight="700" fill="#1e3a8a">Layer 2 · 信念与反应树</text>
+  <text x="127" y="214" text-anchor="middle" font-size="9.6" fill="#1d4ed8">belief_store.py</text>
+  <text x="127" y="229" text-anchor="middle" font-size="9.6" fill="#1d4ed8">reactive_skills.py</text>
+
+  <rect x="232" y="170" width="388" height="72" rx="6" fill="#ecfeff" stroke="#0891b2" stroke-width="1.4"/>
+  <text x="426" y="189" text-anchor="middle" font-size="11" font-weight="700" fill="#155e75">独立共享世界信念库 (BeliefStore · 逆方差融合)</text>
+  <text x="242" y="206" font-size="9.5" fill="#334155">• TargetBelief(pos_map, extents, support_z, pos_std_m) 跨源融合</text>
+  <text x="242" y="220" font-size="9.5" fill="#334155">• 近距精确测量 (std=0.8 cm) 自动主导覆盖远距 VLM 粗定位 (6.8 cm)</text>
+  <text x="242" y="234" font-size="9.5" fill="#334155">• RobotBeliefSnapshot 实时共享接触态 / 倾角 / 安全包络状态</text>
+
+  <rect x="634" y="170" width="410" height="72" rx="6" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+  <text x="839" y="189" text-anchor="middle" font-size="11" font-weight="700" fill="#1e40af">非阻塞 Tick 反应式行为树 (10 Hz 抢占 · 0.10 s/tick)</text>
+  <text x="644" y="206" font-size="9.5" fill="#334155">• ReactiveSequence + RobotUpright 实时守卫 + Timeout + RetryWithRecovery</text>
+  <text x="644" y="220" font-size="9.5" fill="#334155">• ReactiveNavigate / ReactiveApproach / ReactivePick / ReactivePlace</text>
+  <text x="644" y="234" font-size="9.5" fill="#334155">• 彻底消除阻塞式 while/for 长循环，失败自动 halt 并安全撤回</text>
+
+  <!-- Arrows L1 <-> L2 -->
+  <line x1="366" y1="142" x2="366" y2="160" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arr-violet)"/>
+  <line x1="645" y1="142" x2="645" y2="160" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arr-violet)"/>
+  <line x1="839" y1="160" x2="839" y2="142" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr-blue)"/>
+
+  <!-- ==================== LAYER 3: SLAM & Precision Docking SE(2) ==================== -->
+  <rect x="24" y="270" width="504" height="162" rx="9" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <text x="276" y="292" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">Layer 3 · 图优化 SLAM 与分层精确规划 (10–20 Hz)</text>
+  <line x1="38" y1="300" x2="514" y2="300" stroke="#a7f3d0" stroke-width="1"/>
+
+  <rect x="36" y="309" width="234" height="112" rx="6" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.2"/>
+  <text x="153" y="327" text-anchor="middle" font-size="10.8" font-weight="700" fill="#047857">2.5D ESDF + PGO 闭环 SLAM</text>
+  <text x="45" y="343" font-size="9.3" fill="#334155">• perception_map.py + slam_backend.py</text>
+  <text x="45" y="357" font-size="9.3" fill="#334155">• 3 环 LiDAR 自过滤 + 退化感知扫描匹配</text>
+  <text x="45" y="371" font-size="9.3" fill="#334155">• 关键帧图 + 闭环检测 + SE(2) PGO 重建</text>
+  <text x="45" y="385" font-size="9.3" fill="#334155">• 原始点云精确 OBB 距离 (去栅格虚胖)</text>
+  <text x="45" y="401" font-size="9.2" font-weight="700" fill="#065f46">• 每前沿点 360° 全景无盲区探索</text>
+  <text x="45" y="415" font-size="9.0" fill="#047857">4% 漂移下闭环误差 2.5–5.3 cm</text>
+
+  <rect x="282" y="309" width="234" height="112" rx="6" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.2"/>
+  <text x="399" y="327" text-anchor="middle" font-size="10.8" font-weight="700" fill="#047857">巡航 / 贴靠分层 SE(2) 规划</text>
+  <text x="291" y="343" font-size="9.3" fill="#334155">• se2_planner.py (A* + DWA)</text>
+  <text x="291" y="357" font-size="9.3" fill="#334155">• 巡航态: 3-圆 ESDF 安全走廊 (0.75 s)</text>
+  <text x="291" y="371" font-size="9.3" fill="#334155">• 贴靠态: exact_docking_clearance</text>
+  <text x="291" y="385" font-size="9.3" fill="#334155">  (真实 0.70×0.35 m 矩形 + 0.30 s 短前瞻)</text>
+  <text x="291" y="401" font-size="9.2" font-weight="700" fill="#065f46">• 消除 10–15 cm 空气墙，直达舒适区</text>
+  <text x="291" y="415" font-size="9.0" fill="#047857">停靠精度 r≈0.64 m, IK 误差 0.001 m</text>
+
+  <!-- ==================== LAYER 4: Eye-in-Hand Manip & ModeGuard ==================== -->
+  <rect x="552" y="270" width="504" height="162" rx="9" fill="#fff7ed" stroke="#d97706" stroke-width="1.8"/>
+  <text x="804" y="292" text-anchor="middle" font-size="12.5" font-weight="700" fill="#92400e">Layer 4 · 眼在手精定位与无扰模式门禁 (50–500 Hz)</text>
+  <line x1="566" y1="300" x2="1042" y2="300" stroke="#fde68a" stroke-width="1"/>
+
+  <rect x="564" y="309" width="234" height="112" rx="6" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="681" y="327" text-anchor="middle" font-size="10.8" font-weight="700" fill="#b45309">点云几何与预抓取眼在手精定位</text>
+  <text x="573" y="343" font-size="9.3" fill="#334155">• manipulation_skills.py (零世界偏置)</text>
+  <text x="573" y="357" font-size="9.3" fill="#334155">• Active Gaze 雅可比对准 + MJCF 爪口中心</text>
+  <text x="573" y="371" font-size="9.3" fill="#334155">• 6-DoF IK 多候选抓姿排序 (俯/侧抓)</text>
+  <text x="573" y="385" font-size="9.3" fill="#334155">• p_pre 处零 VLM 近距深度精定位</text>
+  <text x="573" y="401" font-size="9.2" font-weight="700" fill="#92400e">• 自动过滤自夹爪像素，修正 2 cm 偏差</text>
+  <text x="573" y="415" font-size="9.0" fill="#b45309">纯接触摩擦满口抓握 (q_grip ≈ -1.0)</text>
+
+  <rect x="810" y="309" width="234" height="112" rx="6" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+  <text x="927" y="327" text-anchor="middle" font-size="10.8" font-weight="700" fill="#b45309">无扰模式门禁与单轨执行 (ModeGuard)</text>
+  <text x="819" y="343" font-size="9.3" fill="#334155">• mode_guard.py (UnifiedArmCommand)</text>
+  <text x="819" y="357" font-size="9.3" fill="#334155">• 单轨 6D 导纳滤波 (RL+PD / WBC 同源)</text>
+  <text x="819" y="371" font-size="9.3" fill="#334155">• BumplessSegment 强制从实测 FK 起步</text>
+  <text x="819" y="385" font-size="9.3" fill="#334155">• SustainedForceMonitor 过滤单帧力尖峰</text>
+  <text x="819" y="401" font-size="9.2" font-weight="700" fill="#92400e">• 行走前置不变量: 臂必先折回安全包络</text>
+  <text x="819" y="415" font-size="9.0" fill="#b45309">彻底消除抬升跳变与带臂切 RL 侧翻</text>
+
+  <!-- Arrows L2 -> L3 & L4 -->
+  <line x1="276" y1="252" x2="276" y2="270" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <line x1="804" y1="252" x2="804" y2="270" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <!-- Cross-link L3 <-> L4 -->
+  <line x1="528" y1="348" x2="552" y2="348" stroke="#0891b2" stroke-width="1.6" marker-end="url(#arr-cyan)"/>
+  <line x1="552" y1="374" x2="528" y2="374" stroke="#d97706" stroke-width="1.5" stroke-dasharray="4,2" marker-end="url(#arr-amber)"/>
+
+  <!-- ==================== LAYER 5: Whole-Body Locomotion, StanceQPWBC & Hardware ==================== -->
+  <rect x="24" y="452" width="1032" height="134" rx="9" fill="#0f172a" stroke="#1e293b" stroke-width="1.6"/>
+  <text x="540" y="475" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f8fafc">底层全身运控：50 Hz RL 行走 ↔ 500 Hz 耦合 Stance QP-WBC 与 Sim2Real 执行层</text>
+
+  <rect x="38" y="487" width="322" height="84" rx="6" fill="#1e293b" stroke="#475569" stroke-width="1"/>
+  <text x="199" y="506" text-anchor="middle" font-size="10.8" font-weight="700" fill="#38bdf8">复杂地形 RL 行走专家 (50 Hz)</text>
+  <text x="48" y="523" font-size="9.2" fill="#cbd5e1">• go2_expert_z1_armstance_v3.npz (1075 维观测)</text>
+  <text x="48" y="538" font-size="9.2" fill="#cbd5e1">• 纯四足支持双专家路由 (rough + stones 梅花桩)</text>
+  <text x="48" y="553" font-size="9.2" fill="#cbd5e1">• 携 0.45–10 kg 负载绕障/爬梯零摔倒稳行</text>
+
+  <rect x="378" y="487" width="324" height="84" rx="6" fill="#1e293b" stroke="#34d399" stroke-width="1.2"/>
+  <text x="540" y="506" text-anchor="middle" font-size="10.8" font-weight="700" fill="#34d399">全身站立 QP-WBC 与无传感力观测 (500 Hz)</text>
+  <text x="388" y="523" font-size="9.2" fill="#cbd5e1">• ros2_controller/stance_wbc.py (免训练 Sim2Real)</text>
+  <text x="388" y="538" font-size="9.2" fill="#cbd5e1">• 24-DoF 耦合微分 IK + BoxQP 摩擦锥足底力优化</text>
+  <text x="388" y="553" font-size="9.2" fill="#cbd5e1">• ArmWrenchObserver 关节力矩残差估计末端外力</text>
+
+  <rect x="720" y="487" width="322" height="84" rx="6" fill="#1e293b" stroke="#475569" stroke-width="1"/>
+  <text x="881" y="506" text-anchor="middle" font-size="10.8" font-weight="700" fill="#fbbf24">安全监督与 Sim2Real 同构接口</text>
+  <text x="730" y="523" font-size="9.2" fill="#cbd5e1">• HealthMonitor (L0–L3) + SafetySupervisor 限幅</text>
+  <text x="730" y="538" font-size="9.2" fill="#cbd5e1">• MuJoCo 500 Hz 仿真 / Unitree ROS 2 真机同构</text>
+  <text x="730" y="553" font-size="9.2" fill="#cbd5e1">• head_cam + wrist_cam RGB-D · 3 环 LiDAR · IMU</text>
+
+  <!-- Arrows L3/L4 -> L5 -->
+  <line x1="399" y1="432" x2="399" y2="452" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-emerald)"/>
+  <line x1="927" y1="432" x2="927" y2="452" stroke="#d97706" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+</svg>

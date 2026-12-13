@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660" font-family="Microsoft YaHei, PingFang SC, Segoe UI, sans-serif">
+  <defs>
+    <marker id="ar-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="ar-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+    <marker id="ar-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="ar-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+    </marker>
+  </defs>
+
+  <rect width="1160" height="660" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.4"/>
+  <text x="580" y="28" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">go2-mix-deploy · 系统整体架构总览（2026-12-07 · 仿真 / 真机双路径 + Go2+Z1 具身扩展）</text>
+  <text x="580" y="46" text-anchor="middle" font-size="10.2" fill="#475569">Isaac Lab 3.0 (newton_mjwarp) 1075 维统一契约 · 纯 NumPy &lt;0.3 ms 推理 · 50/500 Hz 运控安全闭环 · 零先验具身移动操作栈</text>
+
+  <!-- LEFT MAIN COLUMN (x=20..845) -->
+  <!-- Row 1: Training & Assets + Embodied VLM -->
+  <rect x="20" y="62" width="400" height="92" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.6"/>
+  <text x="220" y="82" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">① 离线训练与策略资产（go2-mix-train → policies/）</text>
+  <text x="32" y="100" font-size="9.5" fill="#334155">• Isaac Lab 3.0 (newton_mjwarp) → analysis/export_ckpt.py → 1.31 MB 自描述 .npz</text>
+  <text x="32" y="116" font-size="9.5" fill="#334155">• 双专家: go2_expert_rough_v1_3k.npz + go2_expert_stones_v6_5700.npz</text>
+  <text x="32" y="132" font-size="9.5" fill="#334155">• 移动操作专家: go2_expert_z1_heavy10kg_v2.npz · go2_expert_z1_armstance_v1.npz</text>
+  <text x="32" y="146" font-size="9.2" font-weight="700" fill="#92400e">  统一契约: 1075 维观测 | kp=20, kd=1 | action_scale=0.25 | 延迟 1 拍</text>
+
+  <rect x="438" y="62" width="406" height="92" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+  <text x="641" y="82" text-anchor="middle" font-size="11.5" font-weight="700" fill="#5b21b6">② 上层具身认知与行为树（embodied_arch/ + LightNav-0.5）</text>
+  <text x="450" y="100" font-size="9.5" fill="#334155">• LightNav-0.5 / Qwen3.5 (4-bit NF4 HTTP /ground): 开放词汇 2D 语义锚定</text>
+  <text x="450" y="116" font-size="9.5" fill="#334155">• behavior_tree.py + runtime.py: Sequence / Fallback / Retry 反应式技能编排</text>
+  <text x="450" y="132" font-size="9.5" fill="#334155">• perception_map.py + se2_planner.py: 2.5D ESDF + 退化感知扫描匹配 + 3-圆 DWA</text>
+  <text x="450" y="146" font-size="9.2" font-weight="700" fill="#5b21b6">  manipulation_skills.py: 点云 3D 几何 + 主动视线 Look-At + 接触闭环判稳</text>
+
+  <!-- Row 2: Core Control Stack (50Hz / 500Hz) -->
+  <rect x="20" y="172" width="824" height="122" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+  <text x="432" y="192" text-anchor="middle" font-size="12" font-weight="700" fill="#1e3a8a">③ 核心控制层 ros2_controller/（50 Hz 策略推理 + 500 Hz 安全与臂-腿控制，仿真/真机同一份代码）</text>
+
+  <rect x="34" y="202" width="150" height="80" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="109" y="219" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1e40af">navigator.py</text>
+  <text x="42" y="234" font-size="8.9" fill="#334155">• GoalNavigator</text>
+  <text x="42" y="247" font-size="8.9" fill="#334155">• Pure Pursuit 1.5m</text>
+  <text x="42" y="260" font-size="8.9" fill="#334155">• 坑前预警减速</text>
+  <text x="42" y="273" font-size="8.9" fill="#334155">• Stall-Break 脉冲</text>
+
+  <rect x="196" y="202" width="150" height="80" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="271" y="219" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1e40af">skill_router.py</text>
+  <text x="204" y="234" font-size="8.9" fill="#334155">• TerrainSkillRouterV2</text>
+  <text x="204" y="247" font-size="8.9" fill="#334155">• 深坑+孤岛双判据</text>
+  <text x="204" y="260" font-size="8.9" fill="#334155">• 迟滞 0.12s / 0.50s</text>
+  <text x="204" y="273" font-size="8.9" fill="#334155">• 0.10s 线性动作混合</text>
+
+  <rect x="358" y="202" width="150" height="80" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="433" y="219" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1e40af">mix_v2.py</text>
+  <text x="366" y="234" font-size="8.9" fill="#334155">• 纯 NumPy &lt;0.3ms</text>
+  <text x="366" y="247" font-size="8.9" fill="#334155">• CENet + 2D CNN</text>
+  <text x="366" y="260" font-size="8.9" fill="#334155">• 1075 维观测构建</text>
+  <text x="366" y="273" font-size="8.9" fill="#334155">• 主动零速站立平衡</text>
+
+  <rect x="520" y="202" width="150" height="80" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="595" y="219" text-anchor="middle" font-size="10.2" font-weight="700" fill="#1e40af">z1_arm.py</text>
+  <text x="528" y="234" font-size="8.9" fill="#334155">• Z1ArmController</text>
+  <text x="528" y="247" font-size="8.9" fill="#334155">• 浮动基 DLS IK</text>
+  <text x="528" y="260" font-size="8.9" fill="#334155">• 6D 笛卡尔导纳</text>
+  <text x="528" y="273" font-size="8.9" fill="#334155">• 负载雅可比重力前馈</text>
+
+  <rect x="682" y="202" width="150" height="80" rx="6" fill="#ffffff" stroke="#93c5fd"/>
+  <text x="757" y="219" text-anchor="middle" font-size="10.2" font-weight="700" fill="#b91c1c">health &amp; safety</text>
+  <text x="690" y="234" font-size="8.9" fill="#334155">• HealthMonitor L0–L3</text>
+  <text x="690" y="247" font-size="8.9" fill="#334155">• track→crouch→estop</text>
+  <text x="690" y="260" font-size="8.9" fill="#334155">• 200 N·m/s 斜率限幅</text>
+  <text x="690" y="273" font-size="8.9" fill="#334155">• 退出 100ms 阻尼收尾</text>
+
+  <!-- Row 3: Signal IO & Perception Middleware -->
+  <rect x="20" y="314" width="824" height="92" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="432" y="334" text-anchor="middle" font-size="11.5" font-weight="700" fill="#065f46">④ 信号 / 感知 / IO 层 signal_io/（500 Hz 节点循环 · ROS 2 / UDP / DDS 同构传输）</text>
+
+  <rect x="34" y="344" width="256" height="50" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="162" y="361" text-anchor="middle" font-size="9.8" font-weight="700" fill="#047857">node.py · msg.py · config.py</text>
+  <text x="44" y="376" font-size="8.9" fill="#334155">• SimNode / ControllerNode 500Hz 零阶保持</text>
+  <text x="44" y="389" font-size="8.9" fill="#334155">• LowState / LowCmd (CRC32) · target 档位</text>
+
+  <rect x="304" y="344" width="256" height="50" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="432" y="361" text-anchor="middle" font-size="9.8" font-weight="700" fill="#047857">perception.py · perception_node.py</text>
+  <text x="314" y="376" font-size="8.9" fill="#334155">• 点云 + 里程计 → 25×17 @ 0.05m 高程图</text>
+  <text x="314" y="389" font-size="8.9" fill="#334155">• 支持 topic / raycast / leg_fk 三种感知源</text>
+
+  <rect x="574" y="344" width="256" height="50" rx="6" fill="#ffffff" stroke="#6ee7b7"/>
+  <text x="702" y="361" text-anchor="middle" font-size="9.8" font-weight="700" fill="#047857">transport/ (ROS 2 · CycloneDDS · UDP)</text>
+  <text x="584" y="376" font-size="8.9" fill="#334155">• sim_ros (DOMAIN_ID=1) / real_ros (DOMAIN_ID=0)</text>
+  <text x="584" y="389" font-size="8.9" fill="#334155">• 控制器只认统一话题，完全屏蔽仿真/真机差异</text>
+
+  <!-- Row 4: Dual Backends (MuJoCo Sim vs Real Hardware) -->
+  <rect x="20" y="428" width="400" height="114" rx="8" fill="#f1f5f9" stroke="#475569" stroke-width="1.6"/>
+  <text x="220" y="448" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">⑤a 仿真端 sim_env/（MuJoCo 500 Hz · --target sim_ros）</text>
+  <text x="32" y="467" font-size="9.3" fill="#334155">• 纯四足地形: flat / wide_h110 / stairs1 / hyb2 / stepping_stones_hard</text>
+  <text x="32" y="483" font-size="9.3" fill="#334155">• Go2+Z1 移动操作场景: complex_parcel_scene.py (RoboCasa PBR, neq=0)</text>
+  <text x="32" y="499" font-size="9.3" fill="#334155">• 机载传感器仿真: wrist_cam RGB-D · 3 环 LiDAR · 187/425 高程扫描</text>
+  <text x="32" y="515" font-size="9.3" fill="#334155">• 发布 /lowstate (500Hz) · /go2/odom · /go2/lidar/points · 订阅 /lowcmd</text>
+  <text x="32" y="531" font-size="9.1" font-weight="700" fill="#1e3a8a">  WSL2 GPU 渲染: MUJOCO_GL=egl GALLIUM_DRIVER=d3d12</text>
+
+  <rect x="444" y="428" width="400" height="114" rx="8" fill="#fff7ed" stroke="#ea580c" stroke-width="1.6"/>
+  <text x="644" y="448" text-anchor="middle" font-size="11.5" font-weight="700" fill="#9a3412">⑤b 真机端 real_env/ + ros2_ws/（Unitree Go2 · --target real_ros）</text>
+  <text x="456" y="467" font-size="9.3" fill="#334155">• 有线网卡直连 Go2 (192.168.123.161)，CycloneDDS 零桥接直通固件</text>
+  <text x="456" y="483" font-size="9.3" fill="#334155">• 固件发布 /lowstate (500Hz) · L1 雷达 /utlidar/cloud · 订阅 /lowcmd</text>
+  <text x="456" y="499" font-size="9.3" fill="#334155">• docker/scripts/preflight_real.sh 一键预检 + release_sport_mode.py</text>
+  <text x="456" y="515" font-size="9.3" fill="#334155">• 四步安全起手: 只读自检 → L2+R2 释放运控 → zero/stand → leg_fk/topic</text>
+  <text x="456" y="531" font-size="9.1" font-weight="700" fill="#9a3412">  异常退出自动执行 100 ms 阻尼收尾 (kp=0, kd=8)</text>
+
+  <!-- Row 5: Tools, Viewer & Benchmarks -->
+  <rect x="20" y="560" width="824" height="82" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1.4"/>
+  <text x="432" y="580" text-anchor="middle" font-size="11.5" font-weight="700" fill="#f8fafc">⑥ 观测器、基准评测与单元测试入口</text>
+  <text x="34" y="600" font-size="9.3" fill="#cbd5e1">• ROS 2 可视化观察器: scripts/view_ros2.py · scripts/view_policy.py（只读订阅，不参与控制闭环）</text>
+  <text x="34" y="616" font-size="9.3" fill="#cbd5e1">• 零先验家居架构基准: embodied_arch/household_benchmarks.py（输出 logs/arch_benchmark_results.json）</text>
+  <text x="34" y="632" font-size="9.3" fill="#cbd5e1">• 自动化回归测试: tests/test_navigator.py · test_health.py · test_safety.py · scripts/verify.py</text>
+
+  <!-- Vertical Flow Arrows in Left Column -->
+  <line x1="220" y1="154" x2="220" y2="172" stroke="#d97706" stroke-width="1.7" marker-end="url(#ar-o)"/>
+  <line x1="641" y1="154" x2="641" y2="172" stroke="#2563eb" stroke-width="1.7" marker-end="url(#ar-b)"/>
+  <line x1="432" y1="294" x2="432" y2="314" stroke="#2563eb" stroke-width="1.8" marker-end="url(#ar-b)"/>
+  <line x1="220" y1="406" x2="220" y2="428" stroke="#059669" stroke-width="1.7" marker-end="url(#ar-g)"/>
+  <line x1="644" y1="406" x2="644" y2="428" stroke="#059669" stroke-width="1.7" marker-end="url(#ar-g)"/>
+  <line x1="432" y1="542" x2="432" y2="560" stroke="#334155" stroke-width="1.6" marker-end="url(#ar-s)"/>
+
+  <!-- RIGHT SIDEBAR: Repo Structure & Key Contracts (x=864..1140) -->
+  <rect x="864" y="62" width="276" height="344" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
+  <text x="1002" y="83" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">仓库核心目录结构</text>
+  <line x1="876" y1="91" x2="1128" y2="91" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="876" y="109" font-size="9.4" font-weight="700" fill="#1e3a8a">embodied_arch/（零先验四层具身栈）</text>
+  <text x="884" y="124" font-size="8.9" fill="#334155">├ robot_spec.py (硬件几何+漂移里程计)</text>
+  <text x="884" y="138" font-size="8.9" fill="#334155">├ perception_map.py (2.5D ESDF+SLAM)</text>
+  <text x="884" y="152" font-size="8.9" fill="#334155">├ se2_planner.py (3-圆 A* + DWA)</text>
+  <text x="884" y="166" font-size="8.9" fill="#334155">├ manipulation_skills.py (点云+Look-At)</text>
+  <text x="884" y="180" font-size="8.9" fill="#334155">├ behavior_tree.py &amp; runtime.py</text>
+  <text x="884" y="194" font-size="8.9" fill="#334155">└ household_benchmarks.py</text>
+
+  <text x="876" y="214" font-size="9.4" font-weight="700" fill="#1e3a8a">ros2_controller/（50/500 Hz 运控）</text>
+  <text x="884" y="229" font-size="8.9" fill="#334155">├ navigator.py · skill_router.py</text>
+  <text x="884" y="243" font-size="8.9" fill="#334155">├ mix_v2.py · z1_arm.py</text>
+  <text x="884" y="257" font-size="8.9" fill="#334155">├ health.py · safety.py</text>
+  <text x="884" y="271" font-size="8.9" fill="#334155">└ policies/*.npz (1.31 MB 专家权重)</text>
+
+  <text x="876" y="291" font-size="9.4" font-weight="700" fill="#065f46">signal_io/ · sim_env/ · locomanip/</text>
+  <text x="884" y="306" font-size="8.9" fill="#334155">├ signal_io/ (ROS 2 / DDS / 高程感知)</text>
+  <text x="884" y="320" font-size="8.9" fill="#334155">├ sim_env/models/go2_z1/ (联体模型)</text>
+  <text x="884" y="334" font-size="8.9" fill="#334155">├ locomanip/ (PBR 场景与 VLM 客户端)</text>
+  <text x="884" y="348" font-size="8.9" fill="#334155">├ scripts/lightnav_http_server.py</text>
+  <text x="884" y="362" font-size="8.9" fill="#334155">├ docker/ · ros2_ws/ · config/</text>
+  <text x="884" y="376" font-size="8.9" fill="#334155">└ docs/ (架构文档 · SVG · PDF)</text>
+
+  <!-- Right bottom: Key Contracts & Verified Metrics -->
+  <rect x="864" y="422" width="276" height="220" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
+  <text x="1002" y="443" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">关键物理契约与实测基准</text>
+  <line x1="876" y1="451" x2="1128" y2="451" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="876" y="469" font-size="9.1" fill="#334155">• 观测维度: 1075 (45+850+180)</text>
+  <text x="876" y="485" font-size="9.1" fill="#334155">• 高程图: 25×17 @ 0.05 m (1.2×0.8 m)</text>
+  <text x="876" y="501" font-size="9.1" fill="#334155">• 腿部 PD: kp=20, kd=1 (500 Hz)</text>
+  <text x="876" y="517" font-size="9.1" fill="#334155">• 策略推理: 纯 NumPy &lt; 0.3 ms/拍</text>
+  <line x1="876" y1="528" x2="1128" y2="528" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="876" y="546" font-size="9.1" font-weight="700" fill="#065f46">✓ 30×30 cm 困难梅花桩: 零摔倒通关</text>
+  <text x="876" y="562" font-size="9.1" font-weight="700" fill="#065f46">✓ 伸臂主动平衡: 倾角 50.2° → 8.9°</text>
+  <text x="876" y="578" font-size="9.1" font-weight="700" fill="#065f46">✓ 零先验推门穿门: 84.8° BT 重试通关</text>
+  <text x="876" y="594" font-size="9.1" font-weight="700" fill="#065f46">✓ Active Gaze: 中距像素 [497, 498]</text>
+  <text x="876" y="610" font-size="9.1" font-weight="700" fill="#065f46">✓ 5% 漂移 SLAM: 误差 1.09m → 6–10cm</text>
+  <text x="876" y="628" font-size="8.9" fill="#b45309">⚠ 待补: 笛卡尔臂全局碰撞力截断保护</text>
+</svg>
