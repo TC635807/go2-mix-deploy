@@ -114,6 +114,8 @@ current SemanticSceneGraph, and unexplored frontiers to recover autonomously wit
 
 Failure codes you may see:
 - TARGET_NOT_FOUND: Visual scan / frontier explore failed to find target yet.
+- TARGET_MOVED_OR_MISSING: Depth-frustum carving proved the object is no longer at its old remembered location (moved or dropped).
+- OBJECT_DROPPED: Proprioceptive gripper slip monitor confirmed the carried object slipped out during transit (see robot_state.last_drop_pos_m).
 - APPROACH_STALLED / NO_PATH: Base navigation stalled or no A* path (closed door, narrow obstacle, or hallucinated ghost node behind wall).
 - GRASP_MISSED / INSUFFICIENT_POINTS: Grasp didn't close onto physical object or depth cluster was poor.
 - FORCE_COLLISION: Arm hit an unexpected obstacle via torque-residual sensing.
@@ -129,9 +131,12 @@ Choose ONE recovery strategy and emit strict JSON:
   ]
 }
 Guidance:
+- If OBJECT_DROPPED or NOT_HOLDING -> the carried object is NO LONGER at its original table! Set invalidate_label to the dropped object's label, strategy="invalidate_and_explore" (or "replace_steps"), and prepend find_and_pick for that dropped object BEFORE find_and_place.
+- If TARGET_MOVED_OR_MISSING -> set strategy="invalidate_and_explore" and invalidate_label="<target_label>" so the robot searches fresh instead of revisiting the empty old spot.
 - If APPROACH_STALLED / NO_PATH and a closed door appears in RGB -> emit open_door before retrying remaining steps.
 - If location looked wrong / ghost behind wall -> set strategy="invalidate_and_explore" and invalidate_label="<target_label>".
 - If close to obstacle / FORCE_COLLISION -> set strategy="backup_and_reapproach" so robot backs up and re-scans.
+- Inspect previous replan history if provided: NEVER repeat the exact same failing strategy without invalidating stale memory or changing approach.
 - Include the COMPLETE remaining task steps needed after recovery."""
 
 
@@ -178,7 +183,11 @@ class VLMTaskPlanner:
             steps.append(PlannedStep("find_and_pick", self._slug(obj_desc, "object"), obj_desc, mode="object"))
             steps.append(PlannedStep("find_and_place", self._slug(dst_desc, "dropoff"), dst_desc, mode="surface"))
         elif m_en and m_en.group(1):
-            obj_desc = m_en.group(1).strip(" .,!?")
+            obj_desc = re.sub(
+                r"\s+(?:and|then)\s+(?:put|place|drop|deliver|set)(?:\s+it)?$",
+                "",
+                m_en.group(1).strip(" .,!?"),
+            ).strip(" .,!?")
             dst_desc = (m_en.group(2) or "").strip(" .,!?")
             if dst_desc:
                 steps.append(PlannedStep("find_and_pick", self._slug(obj_desc, "object"), obj_desc, mode="object"))
@@ -266,11 +275,27 @@ class VLMTaskPlanner:
         scene_graph_json: str = "[]",
         frontiers_xy: Optional[Sequence[Tuple[float, float]]] = None,
         robot_state: Optional[Dict[str, Any]] = None,
+        replan_history: Optional[List[Dict[str, Any]]] = None,
     ) -> ReplanDecision:
         if not self.enable_online_vlm:
             # Deterministic offline Inner-Monologue fallback
             lbl = failed_step.label if failed_step else ""
-            if "NOT_FOUND" in failure_code or "INSUFFICIENT" in failure_code:
+            if "OBJECT_DROPPED" in failure_code or "NOT_HOLDING" in failure_code:
+                base_steps = self._heuristic_plan(instruction).steps
+                pick_step = next((s for s in base_steps if s.op in ("find_and_pick", "pick")), None)
+                new_steps = list(remaining_steps)
+                inv_lbl = lbl
+                if pick_step is not None and (not new_steps or new_steps[0].op not in ("find_and_pick", "pick")):
+                    new_steps = [pick_step] + new_steps
+                    inv_lbl = pick_step.label
+                return ReplanDecision(
+                    strategy="invalidate_and_explore",
+                    diagnosis=f"Offline recovery: object dropped in transit ({failure_code}); evict stale '{inv_lbl}' and re-pick from drop zone.",
+                    invalidate_label=inv_lbl,
+                    steps=new_steps,
+                    used_fallback=True,
+                )
+            if "NOT_FOUND" in failure_code or "MOVED_OR_MISSING" in failure_code or "INSUFFICIENT" in failure_code:
                 return ReplanDecision(
                     strategy="invalidate_and_explore",
                     diagnosis=f"Offline recovery: evict stale '{lbl}' and re-explore.",
@@ -281,7 +306,7 @@ class VLMTaskPlanner:
             return ReplanDecision(
                 strategy="backup_and_reapproach",
                 diagnosis=f"Offline recovery after {failure_code}: back up and retry.",
-                invalidate_label=lbl if "NO_PATH" in failure_code else "",
+                invalidate_label=lbl if ("NO_PATH" in failure_code or "GRASP_MISSED" in failure_code) else "",
                 steps=list(remaining_steps),
                 used_fallback=True,
             )
@@ -293,6 +318,14 @@ class VLMTaskPlanner:
             else {}
         )
         frontiers_fmt = [[round(float(x), 2), round(float(y), 2)] for x, y in (frontiers_xy or [])[:8]]
+        hist_fmt = [
+            {
+                "strategy": h.get("strategy", ""),
+                "invalidate": h.get("invalidate", ""),
+                "diagnosis": str(h.get("diagnosis", ""))[:140],
+            }
+            for h in (replan_history or [])[-4:]
+        ]
         user_p = (
             f"Mission instruction: {instruction}\n"
             f"Failed step: {json.dumps(fail_json, ensure_ascii=False)}\n"
@@ -302,6 +335,7 @@ class VLMTaskPlanner:
             f"Robot state: {json.dumps(robot_state or {}, ensure_ascii=False)}\n"
             f"SemanticSceneGraph: {scene_graph_json}\n"
             f"Unexplored frontiers (m): {json.dumps(frontiers_fmt)}\n"
+            f"Previous replans: {json.dumps(hist_fmt, ensure_ascii=False)}\n"
             "Diagnose the failure and emit JSON recovery."
         )
         imgs = [rgb_image] if rgb_image is not None else None
@@ -349,12 +383,24 @@ def compile_step_to_bt(rt: Any, step: PlannedStep, step_idx: int = 0) -> BTNode:
     mode = step.mode
 
     def _find_subtree() -> Fallback:
+        def _is_known(b: Blackboard, _l: str = lbl) -> Tuple[bool, str]:
+            if hasattr(rt, "beliefs"):
+                return (rt.beliefs.get_target(_l) is not None, f"belief({_l})")
+            return (rt.scene_graph.query(_l) is not None, f"query({_l})")
+
+        def _run_explore(b: Blackboard, _l: str = lbl, _p: str = prompt, _m: str = mode) -> Tuple[Status, str]:
+            ok = _skill_ok(rt.skill_frontier_explore(_l, _p, mode=_m, max_frontiers=3))
+            if not ok and hasattr(rt, "beliefs") and getattr(rt.beliefs.robot, "object_dropped", False):
+                b.data["pending_failure_code"] = "OBJECT_DROPPED"
+                return Status.FAILURE, f"object_dropped_during_explore({_l})"
+            return (Status.SUCCESS if ok else Status.FAILURE), f"explore({_l})"
+
         return Fallback(
             f"Find_{lbl}_{step_idx}",
             [
                 Condition(
                     f"Known_{lbl}",
-                    lambda b, _l=lbl: (rt.scene_graph.query(_l) is not None, f"query({_l})"),
+                    _is_known,
                     failure_code="TARGET_NOT_IN_GRAPH",
                 ),
                 Action(
@@ -366,15 +412,7 @@ def compile_step_to_bt(rt: Any, step: PlannedStep, step_idx: int = 0) -> BTNode:
                 ),
                 Timeout(
                     f"ExploreTimeout_{lbl}",
-                    Action(
-                        f"Explore_{lbl}",
-                        lambda b, _l=lbl, _p=prompt, _m=mode: (
-                            Status.SUCCESS
-                            if _skill_ok(rt.skill_frontier_explore(_l, _p, mode=_m, max_frontiers=3))
-                            else Status.FAILURE,
-                            f"explore({_l})",
-                        ),
-                    ),
+                    Action(f"Explore_{lbl}", _run_explore),
                     timeout_s=35.0,
                 ),
             ],
@@ -425,6 +463,21 @@ def compile_step_to_bt(rt: Any, step: PlannedStep, step_idx: int = 0) -> BTNode:
             ),
         )
 
+    def _push_door_node() -> BTNode:
+        if hasattr(rt, "create_reactive_push_door_node"):
+            return Timeout(f"DoorTimeout_{lbl}", rt.create_reactive_push_door_node(lbl, prompt), timeout_s=38.0)
+        return Timeout(
+            f"DoorTimeout_{lbl}",
+            Action(
+                f"PushDoor_{lbl}",
+                lambda b, _l=lbl, _p=prompt: (
+                    Status.SUCCESS if _skill_ok(rt.skill_push_door(_l, _p)) else Status.FAILURE,
+                    f"push_door({_l})",
+                ),
+            ),
+            timeout_s=38.0,
+        )
+
     def _guard_upright(child: BTNode) -> BTNode:
         if hasattr(rt, "diag"):
             return ReactiveSequence(
@@ -443,15 +496,49 @@ def compile_step_to_bt(rt: Any, step: PlannedStep, step_idx: int = 0) -> BTNode:
     _l_lbl = lbl
 
     def _invalidate_node(bb: Blackboard, _attempt: int) -> None:
-        # Only mark landmark stale if navigation/approach itself failed; if robot already reached
-        # the table and grasp slipped, re-scan/re-align locally instead of erasing a valid node.
-        if "Approach" in bb.last_failure_node or "NO_PATH" in bb.last_failure_code or "STALLED" in bb.last_failure_code:
-            rt.scene_graph.mark_stale(lbl)
+        # Distinguish hard eviction (target proven missing/not found) from soft NEEDS_REVERIFY
+        # (target likely still in place after grasp miss / approach stall -> look directly back
+        # at last_known_pos instead of wiping memory and spinning 360 degrees!).
+        code = bb.last_failure_code or ""
+        hard_missing = ("NOT_FOUND" in code) or ("MOVED_OR_MISSING" in code)
+        soft_reverify = (
+            "Approach" in bb.last_failure_node
+            or "NO_PATH" in code
+            or "STALLED" in code
+            or "GRASP_MISSED" in code
+        )
+        if hard_missing:
+            if hasattr(rt, "beliefs"):
+                rt.beliefs.mark_stale(lbl)
+            else:
+                rt.scene_graph.mark_stale(lbl)
+        elif soft_reverify:
+            if hasattr(rt, "beliefs") and hasattr(rt.beliefs, "mark_needs_reverify"):
+                rt.beliefs.mark_needs_reverify(lbl)
+            elif hasattr(rt, "beliefs"):
+                rt.beliefs.mark_stale(lbl)
+            else:
+                rt.scene_graph.mark_stale(lbl)
         if hasattr(rt, "skill_backup_escape"):
             rt.skill_backup_escape(duration_s=0.6)
 
     if step.op == "scan_find":
-        return _find_subtree()
+        find_bt: BTNode = _find_subtree()
+        if getattr(rt, "holding_object", False) and hasattr(rt, "beliefs") and hasattr(rt.beliefs, "robot"):
+            return _guard_upright(
+                ReactiveSequence(
+                    f"TransitDropGuardScan_{lbl}_{step_idx}",
+                    [
+                        Condition(
+                            "NoTransitDrop",
+                            lambda b: (not bool(rt.beliefs.robot.object_dropped), "no_transit_drop"),
+                            failure_code="OBJECT_DROPPED",
+                        ),
+                        find_bt,
+                    ],
+                )
+            )
+        return find_bt
 
     if step.op == "backup_recover":
         return Action(
@@ -480,28 +567,20 @@ def compile_step_to_bt(rt: Any, step: PlannedStep, step_idx: int = 0) -> BTNode:
         )
 
     if step.op == "open_door":
-        return RetryWithRecovery(
-            f"RetryDoor_{lbl}_{step_idx}",
-            Sequence(
-                f"Step_OpenDoor_{lbl}_{step_idx}",
-                [
-                    _find_subtree(),
-                    Timeout(
-                        f"DoorTimeout_{lbl}",
-                        Action(
-                            f"PushDoor_{lbl}",
-                            lambda b, _l=lbl, _p=prompt: (
-                                Status.SUCCESS if _skill_ok(rt.skill_push_door(_l, _p)) else Status.FAILURE,
-                                f"push_door({_l})",
-                            ),
-                        ),
-                        timeout_s=28.0,
-                    ),
-                ],
-            ),
-            max_attempts=2,
-            on_retry=_invalidate_node,
-            yield_between_attempts=False,
+        return _guard_upright(
+            RetryWithRecovery(
+                f"RetryDoor_{lbl}_{step_idx}",
+                Sequence(
+                    f"Step_OpenDoor_{lbl}_{step_idx}",
+                    [
+                        _find_subtree(),
+                        _push_door_node(),
+                    ],
+                ),
+                max_attempts=2,
+                on_retry=_invalidate_node,
+                yield_between_attempts=False,
+            )
         )
 
     if step.op == "find_and_pick" or step.op == "pick":
@@ -523,23 +602,50 @@ def compile_step_to_bt(rt: Any, step: PlannedStep, step_idx: int = 0) -> BTNode:
             )
         )
 
-    if step.op == "find_and_place" or step.op == "place":
-        return _guard_upright(
-            RetryWithRecovery(
-                f"RetryPlace_{lbl}_{step_idx}",
-                Sequence(
-                    f"Step_Place_{lbl}_{step_idx}",
-                    [
-                        _find_subtree(),
-                        _approach_node(0.44, name_prefix="ApproachPlaceTimeout"),
-                        _place_node(),
-                    ],
-                ),
-                max_attempts=2,
-                on_retry=_invalidate_node,
-                yield_between_attempts=False,
+    if step.op in ("find_and_place", "find_place", "place"):
+        seq_children: List[BTNode] = []
+        if hasattr(rt, "holding_object"):
+            seq_children.append(
+                Condition(
+                    "HoldingBeforePlace",
+                    lambda b: (bool(rt.holding_object), "holding"),
+                    failure_code="NOT_HOLDING",
+                )
             )
+        seq_children.extend(
+            [
+                _find_subtree(),
+                _approach_node(0.44, name_prefix="ApproachPlaceTimeout"),
+                _place_node(),
+            ]
         )
+        place_seq = RetryWithRecovery(
+            f"RetryPlace_{lbl}_{step_idx}",
+            Sequence(
+                f"Step_Place_{lbl}_{step_idx}",
+                seq_children,
+            ),
+            max_attempts=2,
+            on_retry=_invalidate_node,
+            yield_between_attempts=False,
+        )
+        # Guard entire find_and_place against proprioceptively confirmed mid-transit drop
+        # (distinguishes unexpected transit drop from intentional RELEASE on the tray).
+        if hasattr(rt, "beliefs") and hasattr(rt.beliefs, "robot"):
+            place_guarded: BTNode = ReactiveSequence(
+                f"TransitDropGuard_{lbl}_{step_idx}",
+                [
+                    Condition(
+                        "NoTransitDrop",
+                        lambda b: (not bool(rt.beliefs.robot.object_dropped), "no_transit_drop"),
+                        failure_code="OBJECT_DROPPED",
+                    ),
+                    place_seq,
+                ],
+            )
+        else:
+            place_guarded = place_seq
+        return _guard_upright(place_guarded)
 
     return _find_subtree()
 

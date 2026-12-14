@@ -70,6 +70,60 @@ class Object3DEstimate:
     support_z: float             # estimated horizontal support plane Z (NaN if vertical surface)
     point_count: int
     reason: str = ""
+    color_rgb: Optional[np.ndarray] = None  # (3,) median foreground RGB in [0, 1]
+
+
+def _color_distance(c1: np.ndarray, c2: np.ndarray) -> float:
+    """Shadow-tolerant appearance distance combining RGB and normalized chromaticity."""
+    a = np.asarray(c1, dtype=np.float64).reshape(3)
+    b = np.asarray(c2, dtype=np.float64).reshape(3)
+    d_rgb = float(np.linalg.norm(a - b))
+    na = a / max(float(np.sum(a)), 1e-3)
+    nb = b / max(float(np.sum(b)), 1e-3)
+    d_chr = float(np.linalg.norm(na - nb))
+    return 0.55 * d_rgb + 0.45 * d_chr
+
+
+def _cluster_xy_grid(
+    pts: np.ndarray,
+    colors: Optional[np.ndarray] = None,
+    bin_m: float = 0.022,
+    min_pts: int = 12,
+) -> List[Tuple[np.ndarray, Optional[np.ndarray]]]:
+    """Fast 8-connected 2D voxel-grid Euclidean clustering to separate closely packed objects."""
+    if len(pts) < min_pts:
+        return []
+    gx = np.floor(pts[:, 0] / bin_m).astype(int)
+    gy = np.floor(pts[:, 1] / bin_m).astype(int)
+    buckets: dict = {}
+    for idx, (bx, by) in enumerate(zip(gx.tolist(), gy.tolist())):
+        buckets.setdefault((bx, by), []).append(idx)
+
+    visited = set()
+    clusters: List[Tuple[np.ndarray, Optional[np.ndarray]]] = []
+    for cell in buckets:
+        if cell in visited:
+            continue
+        stack = [cell]
+        visited.add(cell)
+        comp_indices: List[int] = []
+        while stack:
+            cx, cy = stack.pop()
+            comp_indices.extend(buckets[(cx, cy)])
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    if dx == 0 and dy == 0:
+                        continue
+                    nb = (cx + dx, cy + dy)
+                    if nb in buckets and nb not in visited:
+                        visited.add(nb)
+                        stack.append(nb)
+        if len(comp_indices) >= min_pts:
+            idx_arr = np.asarray(comp_indices, dtype=int)
+            c_pts = pts[idx_arr]
+            c_col = colors[idx_arr] if colors is not None else None
+            clusters.append((c_pts, c_col))
+    return clusters
 
 
 class ObjectGeometryEstimator:
@@ -118,6 +172,51 @@ class ObjectGeometryEstimator:
         pts_odom = cam_pos[None, :] + pts_cam @ cam_rot.T
         return pts_odom, cam_pos
 
+    def _unproject_patch_rgbd(
+        self,
+        data: mujoco.MjData,
+        camera_name: str,
+        depth: np.ndarray,
+        rgb: Optional[np.ndarray],
+        u_center: float,
+        v_center: float,
+        half_win_px: int,
+    ) -> Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]:
+        """Vectorized unprojection of a depth+RGB patch -> (pts_odom [N,3], colors [N,3]|None, cam_pos [3])."""
+        H, W = depth.shape
+        u0 = max(0, int(round(u_center)) - half_win_px)
+        u1 = min(W, int(round(u_center)) + half_win_px + 1)
+        v0 = max(0, int(round(v_center)) - half_win_px)
+        v1 = min(H, int(round(v_center)) + half_win_px + 1)
+
+        cam_id = mujoco.mj_name2id(self.perception.model, mujoco.mjtObj.mjOBJ_CAMERA, camera_name)
+        fovy_rad = math.radians(float(self.perception.model.cam_fovy[cam_id]))
+        fy = 0.5 * H / math.tan(0.5 * fovy_rad)
+        fx = fy
+        cx = 0.5 * (W - 1.0)
+        cy = 0.5 * (H - 1.0)
+
+        patch = depth[v0:v1, u0:u1]
+        vs, us = np.meshgrid(np.arange(v0, v1), np.arange(u0, u1), indexing="ij")
+        valid = np.isfinite(patch) & (patch > 0.08) & (patch < 4.5)
+        cam_pos = np.asarray(data.cam_xpos[cam_id], dtype=np.float64)
+        if not np.any(valid):
+            empty_c = np.zeros((0, 3), dtype=np.float64) if rgb is not None else None
+            return np.zeros((0, 3), dtype=np.float64), empty_c, cam_pos
+
+        d = patch[valid]
+        x_cam = (us[valid] - cx) * d / fx
+        y_cam = -(vs[valid] - cy) * d / fy
+        z_cam = -d
+        pts_cam = np.stack([x_cam, y_cam, z_cam], axis=-1)
+
+        cam_rot = np.asarray(data.cam_xmat[cam_id], dtype=np.float64).reshape(3, 3)
+        pts_odom = cam_pos[None, :] + pts_cam @ cam_rot.T
+        cols = None
+        if rgb is not None and rgb.shape[:2] == (H, W):
+            cols = rgb[v0:v1, u0:u1, :3][valid].astype(np.float64) / 255.0
+        return pts_odom, cols, cam_pos
+
     def estimate_from_seed(
         self,
         data: mujoco.MjData,
@@ -125,6 +224,7 @@ class ObjectGeometryEstimator:
         depth: np.ndarray,
         uv_1000: Tuple[float, float],
         mode: str = "object",  # "object" | "surface" | "door"
+        rgb: Optional[np.ndarray] = None,
     ) -> Object3DEstimate:
         """Estimate 3D geometry around VLM-grounded pixel (u_1000, v_1000) in [0..1000]."""
         H, W = depth.shape
@@ -241,6 +341,13 @@ class ObjectGeometryEstimator:
 
         # Grasp height: midpoint of object above support plane
         centroid[2] = max(z_support + 0.035, 0.5 * (z_support + float(hi[2])))
+        est_color = None
+        if rgb is not None and rgb.shape[:2] == (H, W):
+            ru0, ru1 = max(0, int(round(u)) - 4), min(W, int(round(u)) + 5)
+            rv0, rv1 = max(0, int(round(v)) - 4), min(H, int(round(v)) + 5)
+            c_patch = rgb[rv0:rv1, ru0:ru1, :3].reshape(-1, 3)
+            if len(c_patch) > 0:
+                est_color = np.median(c_patch.astype(np.float64) / 255.0, axis=0)
         return Object3DEstimate(
             valid=True,
             centroid_3d=centroid,
@@ -249,6 +356,7 @@ class ObjectGeometryEstimator:
             extents_3d=extents,
             support_z=z_support,
             point_count=len(obj_pts),
+            color_rgb=est_color,
         )
 
     def _unproject_bbox(
@@ -313,6 +421,48 @@ class ObjectGeometryEstimator:
                 return False, f"occluded_by_map_obstacle_at_{frac*dist:.2f}m"
         return True, "clear"
 
+    def _unproject_bbox_rgbd(
+        self,
+        data: mujoco.MjData,
+        camera_name: str,
+        depth: np.ndarray,
+        rgb: Optional[np.ndarray],
+        bbox_1000: Sequence[float],
+    ) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], np.ndarray]:
+        """Unproject valid pixels inside [xmin, ymin, xmax, ymax] along with optional RGB."""
+        H, W = depth.shape
+        x0 = int(np.clip(round(float(bbox_1000[0]) / 1000.0 * W), 0, W - 2))
+        y0 = int(np.clip(round(float(bbox_1000[1]) / 1000.0 * H), 0, H - 2))
+        x1 = int(np.clip(round(float(bbox_1000[2]) / 1000.0 * W), x0 + 2, W))
+        y1 = int(np.clip(round(float(bbox_1000[3]) / 1000.0 * H), y0 + 2, H))
+
+        cam_id = mujoco.mj_name2id(self.perception.model, mujoco.mjtObj.mjOBJ_CAMERA, camera_name)
+        fovy_deg = float(self.perception.model.cam_fovy[cam_id])
+        fy = 0.5 * H / math.tan(0.5 * math.radians(fovy_deg))
+        fx = fy
+        cx = 0.5 * (W - 1)
+        cy = 0.5 * (H - 1)
+
+        vs, us = np.mgrid[y0:y1, x0:x1]
+        patch = depth[y0:y1, x0:x1]
+        valid = np.isfinite(patch) & (patch > 0.12) & (patch < 3.8)
+        cam_pos = np.asarray(data.cam_xpos[cam_id], dtype=np.float64)
+        if not np.any(valid):
+            empty_c = np.zeros((0, 3), dtype=np.float64) if rgb is not None else None
+            return np.zeros((0, 3), dtype=np.float64), np.zeros(0, dtype=np.float64), empty_c, cam_pos
+
+        d = patch[valid]
+        x_cam = (us[valid] - cx) * d / fx
+        y_cam = -(vs[valid] - cy) * d / fy
+        z_cam = -d
+        pts_cam = np.stack([x_cam, y_cam, z_cam], axis=-1)
+        cam_rot = np.asarray(data.cam_xmat[cam_id], dtype=np.float64).reshape(3, 3)
+        pts_odom = cam_pos[None, :] + pts_cam @ cam_rot.T
+        cols = None
+        if rgb is not None and rgb.shape[:2] == (H, W):
+            cols = rgb[y0:y1, x0:x1, :3][valid].astype(np.float64) / 255.0
+        return pts_odom, d, cols, cam_pos
+
     def estimate_from_bbox(
         self,
         data: mujoco.MjData,
@@ -322,18 +472,21 @@ class ObjectGeometryEstimator:
         mode: str = "object",
         min_points: int = 24,
         emap: Optional[Any] = None,
+        rgb: Optional[np.ndarray] = None,
     ) -> Object3DEstimate:
         """
         Estimate coherent 3D foreground cluster from a 2D BBox ``[xmin, ymin, xmax, ymax]``
         in ``[0..1000]`` normalized coordinates, rejecting background walls & sparse hallucinations.
         """
-        pts, depths, cam_pos = self._unproject_bbox(data, camera_name, depth, bbox_1000)
+        pts, depths, cols, cam_pos = self._unproject_bbox_rgbd(data, camera_name, depth, rgb, bbox_1000)
         # Filter out self-arm / held-object pixels (<0.40m) when looking into the scene (>0.70m)
         if len(depths) >= min_points and float(np.percentile(depths, 80)) > 0.70:
             non_arm = depths > 0.40
             if int(np.count_nonzero(non_arm)) >= max(12, min_points // 2):
                 pts = pts[non_arm]
                 depths = depths[non_arm]
+                if cols is not None:
+                    cols = cols[non_arm]
 
         if len(pts) < max(12, min_points // 2):
             return Object3DEstimate(
@@ -351,6 +504,7 @@ class ObjectGeometryEstimator:
             fg_mask = depths <= (d_fg + 0.11)
 
         fg_pts = pts[fg_mask]
+        fg_cols = cols[fg_mask] if cols is not None else None
         if len(fg_pts) < min_points:
             return Object3DEstimate(
                 False, np.zeros(3), np.zeros(3), np.array([0, 0, 1.0]),
@@ -361,9 +515,13 @@ class ObjectGeometryEstimator:
         med = np.median(fg_pts, axis=0)
         dists = np.linalg.norm(fg_pts - med[None, :], axis=1)
         mad = float(np.median(dists)) + 1e-4
-        inliers = fg_pts[dists <= max(0.22, 3.0 * mad)]
+        inlier_mask = dists <= max(0.22, 3.0 * mad)
+        inliers = fg_pts[inlier_mask]
+        inlier_cols = fg_cols[inlier_mask] if fg_cols is not None else None
         if len(inliers) < max(10, min_points // 2):
             inliers = fg_pts
+            inlier_cols = fg_cols
+        est_color = np.median(inlier_cols, axis=0) if (inlier_cols is not None and len(inlier_cols) > 0) else None
 
         lo = np.percentile(inliers, 5, axis=0)
         hi = np.percentile(inliers, 95, axis=0)
@@ -426,6 +584,7 @@ class ObjectGeometryEstimator:
             extents_3d=extents,
             support_z=z_support,
             point_count=len(inliers),
+            color_rgb=est_color,
         )
 
     def refine_from_closeup_depth(
@@ -436,13 +595,15 @@ class ObjectGeometryEstimator:
         prior_centroid_odom: np.ndarray,
         prior_support_z: float = float("nan"),
         search_radius_xy_m: float = 0.14,
+        rgb: Optional[np.ndarray] = None,
+        expected_color_rgb: Optional[np.ndarray] = None,
     ) -> Object3DEstimate:
-        """Zero-VLM close-range eye-in-hand RGB-D refinement around an existing 3D belief.
+        """Zero-VLM close-range eye-in-hand RGB-D refinement with multi-cluster appearance gating.
 
         Called at pre-grasp (12-20 cm standoff) once the robot is settled in StanceQPWBC:
-        projects ``prior_centroid_odom`` into ``camera_name``, extracts the foreground
-        cluster strictly above ``prior_support_z``, and refines the 3D centroid to sub-cm
-        accuracy without waiting on an external VLM round-trip.
+        projects ``prior_centroid_odom`` into ``camera_name``, separates foreground objects into
+        distinct 2D Euclidean clusters above ``prior_support_z``, and selects the single cluster
+        matching both spatial prior and ``expected_color_rgb`` (eliminating cluttered cross-talk).
         """
         cam_id = mujoco.mj_name2id(self.perception.model, mujoco.mjtObj.mjOBJ_CAMERA, camera_name)
         if cam_id < 0:
@@ -467,7 +628,9 @@ class ObjectGeometryEstimator:
             return Object3DEstimate(False, prior_centroid_odom.copy(), prior_centroid_odom.copy(), np.array([0, 0, 1.0]), np.array([0.03, 0.03, 0.05]), prior_support_z, 0, "out_of_fov")
 
         win_px = int(np.clip(round(0.28 * min(W, H)), 32, 96))
-        pts, _ = self._unproject_patch(data, camera_name, depth, float(np.clip(u_proj, 0, W - 1)), float(np.clip(v_proj, 0, H - 1)), half_win_px=win_px)
+        pts, cols, _ = self._unproject_patch_rgbd(
+            data, camera_name, depth, rgb, float(np.clip(u_proj, 0, W - 1)), float(np.clip(v_proj, 0, H - 1)), half_win_px=win_px
+        )
         if len(pts) < 25:
             return Object3DEstimate(False, prior_centroid_odom.copy(), prior_centroid_odom.copy(), np.array([0, 0, 1.0]), np.array([0.03, 0.03, 0.05]), prior_support_z, len(pts), "sparse_closeup")
 
@@ -478,6 +641,8 @@ class ObjectGeometryEstimator:
         max_cam_d = d_prior + 0.10
         depth_ok = (cam_dists >= min_cam_d) & (cam_dists <= max_cam_d)
         pts = pts[depth_ok]
+        if cols is not None:
+            cols = cols[depth_ok]
         if len(pts) < 20:
             return Object3DEstimate(False, prior_centroid_odom.copy(), prior_centroid_odom.copy(), np.array([0, 0, 1.0]), np.array([0.03, 0.03, 0.05]), prior_support_z, len(pts), "filtered_gripper_sparse")
 
@@ -492,10 +657,40 @@ class ObjectGeometryEstimator:
 
         obj_mask = (xy_d < search_radius_xy_m) & (pts[:, 2] > z_sup + 0.012) & (pts[:, 2] < z_sup + 0.25)
         obj_pts = pts[obj_mask]
+        obj_cols = cols[obj_mask] if cols is not None else None
         if len(obj_pts) < 18:
             return Object3DEstimate(False, prior_centroid_odom.copy(), prior_centroid_odom.copy(), np.array([0, 0, 1.0]), np.array([0.03, 0.03, 0.05]), z_sup, len(obj_pts), f"few_closeup_obj_pts({len(obj_pts)})")
 
-        # MAD outlier rejection
+        # Separate closely packed tabletop objects into distinct Euclidean clusters & select by prior + color
+        clusters = _cluster_xy_grid(obj_pts, obj_cols, bin_m=0.022, min_pts=12)
+        chosen_color: Optional[np.ndarray] = None
+        if clusters:
+            best_score = 1e18
+            best_pair: Optional[Tuple[np.ndarray, Optional[np.ndarray]]] = None
+            for c_pts, c_col in clusters:
+                c_med = np.median(c_pts, axis=0)
+                xy_err = float(np.linalg.norm(c_med[:2] - prior_centroid_odom[:2]))
+                col_pen = 0.0
+                if expected_color_rgb is not None and c_col is not None and len(c_col) >= 8:
+                    med_col = np.median(c_col, axis=0)
+                    col_pen = 0.32 * _color_distance(med_col, expected_color_rgb)
+                sc = xy_err + col_pen
+                if sc < best_score:
+                    best_score = sc
+                    best_pair = (c_pts, c_col)
+            if best_pair is not None:
+                obj_pts, obj_cols = best_pair
+                if obj_cols is not None and len(obj_cols) > 0:
+                    chosen_color = np.median(obj_cols, axis=0)
+                    # Hard reject if single winning cluster is blatantly wrong color (neighbor distractor!)
+                    if expected_color_rgb is not None and _color_distance(chosen_color, expected_color_rgb) > 0.48:
+                        return Object3DEstimate(
+                            False, prior_centroid_odom.copy(), prior_centroid_odom.copy(),
+                            np.array([0, 0, 1.0]), np.array([0.03, 0.03, 0.05]), z_sup, len(obj_pts),
+                            "closeup_color_mismatch",
+                        )
+
+        # MAD outlier rejection on the isolated single-object cluster
         med = np.median(obj_pts, axis=0)
         dists = np.linalg.norm(obj_pts - med[None, :], axis=1)
         mad = float(np.median(dists)) + 1e-4
@@ -531,6 +726,7 @@ class ObjectGeometryEstimator:
             extents_3d=extents,
             support_z=z_sup,
             point_count=len(inliers),
+            color_rgb=chosen_color,
         )
 
 
@@ -759,23 +955,35 @@ def generate_grasp_candidates(
     min_xy_span = float(min(est.extents_3d[0], est.extents_3d[1]) * 2.0)
     pocket_local, max_aperture = _open_jaw_pocket_in_tcp_frame(arm, spec.gripper_open_q)
     theta_nat = _shoulder_natural_pitch(spec, xb, yb, dz_m)
-    pitch_grid = _dedup_pitches([theta_nat, 0.0, math.pi / 8.0, math.pi / 4.0, 3.0 * math.pi / 8.0])
+    is_floor_obj = (not math.isnan(est.support_z) and float(est.support_z) < 0.08) or (float(target_w[2]) < 0.12)
+    raw_pitches = [theta_nat, 0.0, math.pi / 8.0, math.pi / 4.0, 3.0 * math.pi / 8.0]
+    if is_floor_obj:
+        raw_pitches.extend([math.radians(56.0), math.radians(68.0)])
+    pitch_grid = _dedup_pitches(raw_pitches)
 
     # Build grasp hypotheses physically: side-straddle (wrist_roll=pi/2) across kinematic pitches,
-    # plus overhead grasp (wrist_roll=0) for steep downward approaches when object span fits aperture.
+    # plus steep/top-down grasps (strongly preferred on floor objects to avoid scraping the ground).
     hypotheses: List[Tuple[str, float, float, float, float]] = []
     for p_down in pitch_grid:
-        # Penalize purely horizontal sweep on very low-profile objects resting flush on a table
-        low_table_pen = 0.08 if (p_down < 0.15 and obj_h < 0.06 and not math.isnan(est.support_z)) else 0.0
-        hypotheses.append((f"side_p{int(round(math.degrees(p_down)))}", p_down, 0.5 * math.pi, 0.0, low_table_pen))
+        if is_floor_obj:
+            # Penalize shallow side sweeps on the floor (they drag the stator jaw on the ground)
+            side_pen = 0.28 if p_down < 0.65 else 0.06
+        else:
+            side_pen = 0.08 if (p_down < 0.15 and obj_h < 0.06 and not math.isnan(est.support_z)) else 0.0
+        hypotheses.append((f"side_p{int(round(math.degrees(p_down)))}", p_down, 0.5 * math.pi, 0.0, side_pen))
         if p_down >= math.pi / 4.0:
-            aperture_pen = 0.08 if min_xy_span <= max_aperture * 0.92 else 0.25
+            if is_floor_obj:
+                aperture_pen = 0.01 if min_xy_span <= max_aperture * 0.94 else 0.22
+                z_off_top = max(0.0, float(est.extents_3d[2]) - 0.030)
+            else:
+                aperture_pen = 0.08 if min_xy_span <= max_aperture * 0.92 else 0.25
+                z_off_top = max(0.0, float(est.extents_3d[2]) - 0.025)
             hypotheses.append(
                 (
                     f"top_p{int(round(math.degrees(p_down)))}",
                     p_down,
                     0.0,
-                    max(0.0, float(est.extents_3d[2]) - 0.025),
+                    z_off_top,
                     aperture_pen,
                 )
             )
@@ -805,10 +1013,15 @@ def generate_grasp_candidates(
         pocket_off_w = R_g @ pocket_local
         t_w = t_w - pocket_off_w
         t_m = t_m - pocket_off_w
-        if not math.isnan(est.support_z) and abs(wrist_roll) > 0.3:
-            min_z = float(est.support_z) + 0.045
-            t_w[2] = max(float(t_w[2]), min_z)
-            t_m[2] = max(float(t_m[2]), min_z)
+        if not math.isnan(est.support_z):
+            if abs(wrist_roll) > 0.3:
+                min_z = float(est.support_z) + (0.032 if (is_floor_obj and pitch_down >= 0.85) else 0.045)
+                t_w[2] = max(float(t_w[2]), min_z)
+                t_m[2] = max(float(t_m[2]), min_z)
+            elif is_floor_obj:
+                min_z = max(float(est.support_z), 0.0) + 0.028
+                t_w[2] = max(float(t_w[2]), min_z)
+                t_m[2] = max(float(t_m[2]), min_z)
         p_pre_w = t_w - backoff_w
         p_pre_m = t_m - backoff_m
 
@@ -926,28 +1139,33 @@ def check_arm_ik_reachable(
         approach_xy = np.array([co, so], dtype=np.float64)
 
     theta_nat = _shoulder_natural_pitch(spec, xb, yb, dz_m)
-    pitches = _dedup_pitches([theta_nat, 0.0, math.pi / 4.0, 3.0 * math.pi / 8.0])
+    is_low = float(target_w[2]) < 0.14
+    pitches = _dedup_pitches(
+        [theta_nat, 0.0, math.pi / 4.0, 3.0 * math.pi / 8.0] + ([math.radians(65.0)] if is_low else [])
+    )
+    rolls = [wrist_roll_rad, 0.0] if (is_low and abs(wrist_roll_rad) > 0.2) else [wrist_roll_rad]
     best_err = 999.0
-    for pitch in pitches:
-        q_grasp = build_approach_quat(approach_xy, wrist_roll_rad=wrist_roll_rad, pitch_down_rad=pitch)
-        cp, sp = math.cos(pitch), math.sin(pitch)
-        p_pre = target_w - np.array([approach_xy[0] * cp, approach_xy[1] * cp, -sp], dtype=np.float64) * 0.12
+    for wr in rolls:
+        for pitch in pitches:
+            q_grasp = build_approach_quat(approach_xy, wrist_roll_rad=wr, pitch_down_rad=pitch)
+            cp, sp = math.cos(pitch), math.sin(pitch)
+            p_pre = target_w - np.array([approach_xy[0] * cp, approach_xy[1] * cp, -sp], dtype=np.float64) * 0.12
 
-        q_sol_g, _ = arm.kin.ik(qpos_full, target_w, target_quat_wxyz=q_grasp, q_init=arm.kin.q_home, n_iters=24)
-        p_fk_g, _ = arm.kin.fk(qpos_full, q_arm=q_sol_g)
-        err_g = float(np.linalg.norm(p_fk_g - target_w))
-        if err_g > max_pos_err_m + 0.01:
-            best_err = min(best_err, err_g)
-            continue
+            q_sol_g, _ = arm.kin.ik(qpos_full, target_w, target_quat_wxyz=q_grasp, q_init=arm.kin.q_home, n_iters=24)
+            p_fk_g, _ = arm.kin.fk(qpos_full, q_arm=q_sol_g)
+            err_g = float(np.linalg.norm(p_fk_g - target_w))
+            if err_g > max_pos_err_m + 0.01:
+                best_err = min(best_err, err_g)
+                continue
 
-        q_sol_p, _ = arm.kin.ik(qpos_full, p_pre, target_quat_wxyz=q_grasp, q_init=q_sol_g, n_iters=16)
-        p_fk_p, _ = arm.kin.fk(qpos_full, q_arm=q_sol_p)
-        err_p = float(np.linalg.norm(p_fk_p - p_pre))
-        worst_err = max(err_g, err_p)
-        jm = min(arm_joint_limit_margin(arm, q_sol_g), arm_joint_limit_margin(arm, q_sol_p))
-        if worst_err <= max_pos_err_m + 0.01 and jm > 0.02:
-            return True, r_dist, bearing, worst_err
-        best_err = min(best_err, worst_err)
+            q_sol_p, _ = arm.kin.ik(qpos_full, p_pre, target_quat_wxyz=q_grasp, q_init=q_sol_g, n_iters=16)
+            p_fk_p, _ = arm.kin.fk(qpos_full, q_arm=q_sol_p)
+            err_p = float(np.linalg.norm(p_fk_p - p_pre))
+            worst_err = max(err_g, err_p)
+            jm = min(arm_joint_limit_margin(arm, q_sol_g), arm_joint_limit_margin(arm, q_sol_p))
+            if worst_err <= max_pos_err_m + 0.01 and jm > 0.02:
+                return True, r_dist, bearing, worst_err
+            best_err = min(best_err, worst_err)
 
     return False, r_dist, bearing, best_err
 

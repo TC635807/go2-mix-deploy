@@ -79,6 +79,7 @@ class ReactiveNavigateNode(BTNode):
         self.q_hold: Optional[np.ndarray] = None
         self.last_reason = ""
         self._prepared = False
+        self._started_holding = False
 
     def initialise(self, bb: Blackboard) -> None:
         self.goal_xy = self._init_goal_xy
@@ -91,6 +92,7 @@ class ReactiveNavigateNode(BTNode):
         self.q_hold = self.rt.mode_guard.safe_pose_for(self.rt.holding_object)
         self.last_reason = ""
         self._prepared = False
+        self._started_holding = bool(self.rt.holding_object)
 
     def _is_docking_now(self, pose: RobotPose) -> bool:
         if self.docking_mode:
@@ -264,6 +266,11 @@ class ReactiveNavigateNode(BTNode):
                 self.last_reason = "fallen_during_nav"
                 bb.log(self.name, Status.FAILURE, self.last_reason, "FALLEN")
                 return Status.FAILURE
+            if self._started_holding and not self.rt.holding_object:
+                self.rt.settle(0.18)
+                self.last_reason = "object_dropped_during_nav"
+                bb.log(self.name, Status.FAILURE, self.last_reason, "OBJECT_DROPPED")
+                return Status.FAILURE
 
         return Status.RUNNING
 
@@ -388,7 +395,7 @@ class ReactiveApproachNode(BTNode):
                 self.last_reason = f"coarse_phase_failed:{self._nav.last_reason}"
                 bb.log(self.name, Status.FAILURE, self.last_reason, bb.last_failure_code or "APPROACH_STALLED")
                 return Status.FAILURE
-            # Mid-range visual refinement updates BeliefStore
+            # Mid-range visual refinement updates BeliefStore (and runs depth-frustum carving!)
             self.rt.diag.coarse_to_fine_refinements += 1
             belief = self.rt.beliefs.get_target(self.label)
             self.rt.skill_scan_and_ground(
@@ -401,6 +408,11 @@ class ReactiveApproachNode(BTNode):
                 look_at_3d=belief.pos_map if belief is not None else None,
                 prefer_head_only=self.rt.holding_object,
             )
+            # If mid-range depth carving proved the old object location is now empty, abort approach early!
+            if self.rt.beliefs.get_target(self.label) is None:
+                self.last_reason = f"target_carved_empty_during_approach({self.label})"
+                bb.log(self.name, Status.FAILURE, self.last_reason, "TARGET_MOVED_OR_MISSING")
+                return Status.FAILURE
             ok, r = self._start_final_dock()
             if not ok:
                 self.last_reason = r
@@ -458,9 +470,7 @@ class ReactivePickNode(BTNode):
 
     def _fail(self, bb: Blackboard, reason: str, code: str) -> Status:
         self.last_reason = reason
-        self.rt.holding_object = False
-        self.rt.clamp_torque_nm = 0.0
-        self.rt.carried_est_mass_kg = 0.0
+        self.rt.clear_grasp_state(dropped=False)
         self.rt.safe_abort_manip()
         bb.log(self.name, Status.FAILURE, reason, code)
         return Status.FAILURE
@@ -550,9 +560,23 @@ class ReactivePickNode(BTNode):
                 look_at_3d=prior.pos_map if prior is not None else None,
             )
             if st != Status.SUCCESS or est is None:
-                est = self.rt._estimate_from_scene_node(self.label, max_dist_m=1.10)
+                # NEVER blindly grasp empty air using stale memory!
+                # First check if depth-frustum carving already invalidated the belief; if not,
+                # verify physically in current depth image that solid geometry actually exists there.
+                active_b = self.rt.beliefs.get_target(self.label)
+                est_cand = self.rt._estimate_from_scene_node(self.label, max_dist_m=1.10) if active_b is not None else None
+                if est_cand is not None:
+                    cam_chk = "wrist_cam" if mujoco.mj_name2id(self.rt.model, mujoco.mjtObj.mjOBJ_CAMERA, "wrist_cam") >= 0 else "head_cam"
+                    _, d_chk = self.rt.perception.capture(self.rt.data, cam_chk)
+                    present = self.rt.beliefs.check_target_physically_present_in_depth(
+                        self.rt.model, self.rt.data, cam_chk, d_chk, est_cand.centroid_3d, est_cand.extents_3d
+                    )
+                    if present is False:
+                        self.rt.beliefs.mark_stale(self.label)
+                        est_cand = None
+                est = est_cand
                 if est is None:
-                    self.last_reason = f"closeup_ground_failed:{reason}"
+                    self.last_reason = f"closeup_ground_failed_empty:{reason}"
                     bb.log(self.name, Status.FAILURE, self.last_reason, "TARGET_NOT_FOUND")
                     return Status.FAILURE
             self._est = est
@@ -611,7 +635,16 @@ class ReactivePickNode(BTNode):
                 look_at_3d=prior.pos_map if prior is not None else None,
             )
             if st2 != Status.SUCCESS or new_est is None:
-                new_est = self.rt._estimate_from_scene_node(self.label, max_dist_m=1.15)
+                active_b2 = self.rt.beliefs.get_target(self.label)
+                new_est = self.rt._estimate_from_scene_node(self.label, max_dist_m=1.15) if active_b2 is not None else None
+                if new_est is not None:
+                    cam_chk = "wrist_cam" if mujoco.mj_name2id(self.rt.model, mujoco.mjtObj.mjOBJ_CAMERA, "wrist_cam") >= 0 else "head_cam"
+                    _, d_chk = self.rt.perception.capture(self.rt.data, cam_chk)
+                    if self.rt.beliefs.check_target_physically_present_in_depth(
+                        self.rt.model, self.rt.data, cam_chk, d_chk, new_est.centroid_3d, new_est.extents_3d
+                    ) is False:
+                        self.rt.beliefs.mark_stale(self.label)
+                        new_est = None
                 if new_est is None:
                     self.last_reason = f"reground_after_reposition_failed:{reason2}"
                     bb.log(self.name, Status.FAILURE, self.last_reason, "TARGET_NOT_FOUND")
@@ -625,7 +658,14 @@ class ReactivePickNode(BTNode):
             self._plan_grasp_targets()
             p_cur, _ = self.rt.arm.kin.fk(self.rt.data.qpos)
             p_above = p_cur.copy()
-            p_above[2] = max(float(p_cur[2]), float(self._p_pre[2]) + 0.05)
+            pre_lift_z = max(float(p_cur[2]), float(self._p_pre[2]) + 0.05)
+            # Also clear any tall thin-legged table overhang recorded by RGB-D depth fusion
+            if hasattr(self.rt.emap, "query_overhang_z"):
+                pre_map = self.rt.emap.odom_point_to_map(self._p_pre)
+                ov_z = self.rt.emap.query_overhang_z(float(pre_map[0]), float(pre_map[1]), radius_m=0.16)
+                if not math.isnan(ov_z):
+                    pre_lift_z = max(pre_lift_z, float(ov_z) + 0.10)
+            p_above[2] = pre_lift_z
             self._force_mon.reset()
             self.rt.mode_guard.reset_admittance()
             if p_above[2] - float(p_cur[2]) > 0.03:
@@ -658,11 +698,20 @@ class ReactivePickNode(BTNode):
             return Status.RUNNING
 
         if self._phase == "EYE_IN_HAND_REFINE":
-            # Close-range zero-VLM eye-in-hand depth refinement right before insertion!
+            # Close-range zero-VLM eye-in-hand RGB-D refinement with multi-cluster color disambiguation!
             if mujoco.mj_name2id(self.rt.model, mujoco.mjtObj.mjOBJ_CAMERA, "wrist_cam") >= 0:
-                _, depth = self.rt.perception.capture(self.rt.data, "wrist_cam")
+                rgb_ref, depth = self.rt.perception.capture(self.rt.data, "wrist_cam")
+                self.rt.emap.fuse_rgbd_depth(self.rt.data, "wrist_cam", depth, self.rt.odom.get_pose(self.rt.data))
+                prior_b = self.rt.beliefs.get_target(self.label, allow_stale=True)
+                exp_col = prior_b.color_rgb if (prior_b is not None and prior_b.color_rgb is not None) else self._est.color_rgb
                 refined = self.rt.geom_est.refine_from_closeup_depth(
-                    self.rt.data, "wrist_cam", depth, self._est.centroid_3d, self._est.support_z
+                    self.rt.data,
+                    "wrist_cam",
+                    depth,
+                    self._est.centroid_3d,
+                    self._est.support_z,
+                    rgb=rgb_ref,
+                    expected_color_rgb=exp_col,
                 )
                 if refined.valid:
                     delta = refined.centroid_3d - self._est.centroid_3d
@@ -687,6 +736,7 @@ class ReactivePickNode(BTNode):
                             sim_time=self.rt.sim_time,
                             source="rgbd_closeup",
                             mode="object",
+                            color_rgb=refined.color_rgb,
                         )
             p_cur, _ = self.rt.arm.kin.fk(self.rt.data.qpos)
             self._force_mon.reset()
@@ -749,9 +799,23 @@ class ReactivePickNode(BTNode):
             self.rt.diag.grasp_verifications.append({"grasped": grasped, "q_grip": round(q_grip, 3), "force_n": round(f_norm, 2)})
             if not grasped:
                 return self._fail(bb, f"grasp_verify_failed(q_grip={q_grip:.3f},f={f_norm:.2f}N)", "GRASP_MISSED")
+            # Online proprioceptive payload estimation & post-lift slip stability check (zero vision/LLM)
+            est_mass, q_grip_post = self.rt.estimate_payload_mass_proprioceptive(sample_s=0.16)
+            post_slip = max(0.0, q_grip_post - q_grip)
+            if (
+                q_grip_post >= self.rt.spec.gripper_empty_closed_thresh
+                or post_slip > 0.12
+                or (q_grip_post > -0.45 and post_slip > 0.04)
+            ):
+                return self._fail(
+                    bb,
+                    f"grasp_unstable_slip(q0={q_grip:.3f},q1={q_grip_post:.3f},slip={post_slip:.3f}rad)",
+                    "GRASP_MISSED",
+                )
+            self.rt.register_confirmed_grasp(q_grip_post, est_mass, label=self.label)
             q_cur = self.rt.data.qpos[self.rt.arm.kin.arm_qpos_idx].copy()
-            self._jseg = BumplessJointSegment(q_cur, self.rt.Q_ARM_CARRY, duration_s=0.75, dt=self.rt.dt)
-            self._last_verify = (q_grip, f_norm)
+            self._jseg = BumplessJointSegment(q_cur, self.rt.Q_ARM_CARRY, duration_s=0.80, dt=self.rt.dt)
+            self._last_verify = (q_grip_post, f_norm)
             self._phase = "CARRY"
             return Status.RUNNING
 
@@ -766,10 +830,20 @@ class ReactivePickNode(BTNode):
                     break
             if not self._jseg.done:
                 return Status.RUNNING
+            q_carry = self.rt.reanchor_grip_reference()
+            if (not self.rt.holding_object) or (q_carry >= self.rt.spec.gripper_empty_closed_thresh):
+                return self._fail(bb, f"dropped_during_carry_tuck(q_grip={q_carry:.3f})", "GRASP_MISSED")
             self.rt.exit_stance_mode()
-            q_grip, f_norm = self._last_verify
-            self.last_reason = f"picked(q_grip={q_grip:.3f},f={f_norm:.2f}N)"
-            print(f"  [PICK t={self.rt.sim_time:.2f}s] SUCCESS q_grip={q_grip:.3f} f={f_norm:.2f}N", flush=True)
+            _, f_norm = self._last_verify
+            self.last_reason = (
+                f"picked(q_grip={q_carry:.3f},f={f_norm:.2f}N,"
+                f"m={self.rt.carried_est_mass_kg:.2f}kg,tau={self.rt.clamp_torque_nm:.1f}Nm)"
+            )
+            print(
+                f"  [PICK t={self.rt.sim_time:.2f}s] SUCCESS q_grip={q_carry:.3f} f={f_norm:.2f}N "
+                f"est_mass={self.rt.carried_est_mass_kg:.2f}kg clamp={self.rt.clamp_torque_nm:.1f}Nm",
+                flush=True,
+            )
             bb.log(self.name, Status.SUCCESS, self.last_reason)
             return Status.SUCCESS
 
@@ -861,9 +935,7 @@ class ReactivePlaceNode(BTNode):
                 return Status.FAILURE
             q_grip_now = float(self.rt.data.qpos[self.rt.arm.grip_qpos_idx])
             if q_grip_now >= self.rt.spec.gripper_empty_closed_thresh:
-                self.rt.holding_object = False
-                self.rt.clamp_torque_nm = 0.0
-                self.rt.carried_est_mass_kg = 0.0
+                self.rt.clear_grasp_state(dropped=True)
                 self.last_reason = f"object_dropped_before_place(q_grip={q_grip_now:.3f})"
                 bb.log(self.name, Status.FAILURE, self.last_reason, "OBJECT_DROPPED")
                 return Status.FAILURE
@@ -944,7 +1016,16 @@ class ReactivePlaceNode(BTNode):
                 prefer_head_only=has_head,
             )
             if st2 != Status.SUCCESS or new_est is None:
-                new_est = self.rt._estimate_from_scene_node(self.label, max_dist_m=1.15)
+                active_b2 = self.rt.beliefs.get_target(self.label)
+                new_est = self.rt._estimate_from_scene_node(self.label, max_dist_m=1.15) if active_b2 is not None else None
+                if new_est is not None:
+                    cam_chk = "wrist_cam" if mujoco.mj_name2id(self.rt.model, mujoco.mjtObj.mjOBJ_CAMERA, "wrist_cam") >= 0 else "head_cam"
+                    _, d_chk = self.rt.perception.capture(self.rt.data, cam_chk)
+                    if self.rt.beliefs.check_target_physically_present_in_depth(
+                        self.rt.model, self.rt.data, cam_chk, d_chk, new_est.centroid_3d, new_est.extents_3d
+                    ) is False:
+                        self.rt.beliefs.mark_stale(self.label)
+                        new_est = None
                 if new_est is None:
                     self.last_reason = f"reground_after_reposition_failed:{reason2}"
                     bb.log(self.name, Status.FAILURE, self.last_reason, "TARGET_NOT_FOUND")
@@ -957,14 +1038,29 @@ class ReactivePlaceNode(BTNode):
             self.rt.enter_stance_mode()
             pose = self.rt.odom.get_pose(self.rt.data)
             z_surf = self._est.support_z if not math.isnan(self._est.support_z) else float(self._est.centroid_3d[2])
-            self._p_above = np.array([self._est.centroid_3d[0], self._est.centroid_3d[1], z_surf + 0.5 * self.rt.carried_est_height_m + 0.12])
+            above_z = z_surf + 0.5 * self.rt.carried_est_height_m + 0.12
+            if hasattr(self.rt.emap, "query_overhang_z"):
+                dst_map = self.rt.emap.odom_point_to_map(self._est.centroid_3d)
+                ov_z = self.rt.emap.query_overhang_z(float(dst_map[0]), float(dst_map[1]), radius_m=0.20)
+                if not math.isnan(ov_z):
+                    above_z = max(above_z, float(ov_z) + 0.5 * self.rt.carried_est_height_m + 0.10)
+            self._p_above = np.array([self._est.centroid_3d[0], self._est.centroid_3d[1], above_z])
             self._p_down = np.array([self._est.centroid_3d[0], self._est.centroid_3d[1], z_surf + 0.5 * self.rt.carried_est_height_m + 0.01])
+            place_roll = float(self.rt.Q_ARM_CARRY[5])
             q_place, _, ik_err_place, _ = select_kinematic_approach_quat(
-                self.rt.spec, self.rt.arm, self.rt.data.qpos, pose, self._p_down, p_secondary_w=self._p_above, wrist_roll_rad=math.pi * 0.5
+                self.rt.spec, self.rt.arm, self.rt.data.qpos, pose, self._p_down, p_secondary_w=self._p_above, wrist_roll_rad=place_roll
             )
             if ik_err_place > 0.08:
                 return self._fail(bb, f"place_ik_unreachable(err={ik_err_place:.3f}m)", "TARGET_UNREACHABLE")
             self._q_place = q_place
+            self._place_roll = place_roll
+            ap_xy = np.array([self._p_down[0] - pose.x, self._p_down[1] - pose.y], dtype=np.float64)
+            ap_n = float(np.linalg.norm(ap_xy))
+            self._place_back_dir = (
+                np.array([-ap_xy[0] / ap_n, -ap_xy[1] / ap_n, 0.0], dtype=np.float64)
+                if ap_n > 1e-4
+                else np.array([-math.cos(pose.yaw), -math.sin(pose.yaw), 0.0], dtype=np.float64)
+            )
             p_cur, _ = self.rt.arm.kin.fk(self.rt.data.qpos)
             self._force_mon.reset()
             self.rt.mode_guard.reset_admittance()
@@ -992,9 +1088,7 @@ class ReactivePlaceNode(BTNode):
             if res == "FAIL":
                 return self._fail(bb, f"place_descend_failed:{reason}", "FORCE_COLLISION")
             self._descend_reason = reason
-            self.rt.holding_object = False
-            self.rt.clamp_torque_nm = 0.0
-            self.rt.carried_est_mass_kg = 0.0
+            self.rt.clear_grasp_state(dropped=False)
             self.rt.arm.gripper_des = self.rt.spec.gripper_open_q
             self._release_steps_left = int(round(0.45 / self.rt.dt))
             self._phase = "RELEASE"
@@ -1013,7 +1107,13 @@ class ReactivePlaceNode(BTNode):
             p_now, _ = self.rt.arm.kin.fk(self.rt.data.qpos)
             self._force_mon.reset()
             self.rt.mode_guard.reset_admittance()
-            self._seg = BumplessCartesianSegment(p_now, p_now + np.array([0.0, 0.0, 0.14]), self._q_place, duration_s=0.55, dt=self.rt.dt)
+            # When placing with cradle roll (~0 rad, fixed jaw underneath), slide back horizontally
+            # out from beneath the parcel instead of lifting straight up; otherwise lift straight up.
+            if abs(getattr(self, "_place_roll", 0.0)) < 0.3:
+                p_ret = p_now + getattr(self, "_place_back_dir", np.array([-1.0, 0.0, 0.0])) * 0.14 + np.array([0.0, 0.0, 0.03])
+            else:
+                p_ret = p_now + np.array([0.0, 0.0, 0.14])
+            self._seg = BumplessCartesianSegment(p_now, p_ret, self._q_place, duration_s=0.55, dt=self.rt.dt)
             self._phase = "RETRACT_UP"
             return Status.RUNNING
 
@@ -1049,4 +1149,395 @@ class ReactivePlaceNode(BTNode):
         if self._reposition_nav is not None:
             self._reposition_nav.halt(bb)
         if new_status != Status.SUCCESS and self._phase not in ("SCAN",):
+            self.rt.safe_abort_manip()
+
+
+class ReactivePushDoorNode(BTNode):
+    """Non-blocking Whole-Body Loco-Manipulation Push-Door Controller (0.10 s/tick).
+
+    Replaces the legacy blocking ``skill_push_door`` loop with a 5-phase reactive controller:
+    INIT -> APPROACH (docking standoff facing door) -> ENGAGE_PREP -> ENGAGE_CONTACT
+    (intentional force-stop touch at 6.5 N with 55 N safety ceiling) -> WHOLE_BODY_PUSH
+    (coupled RL forward gait + compliant arm bumper with LiDAR/plane-crossing feedback and
+    automatic hinge-side lateral shift on stall) -> TRAVERSE_RETRACT (bumpless arm stow).
+    """
+
+    def __init__(
+        self,
+        rt,
+        label: str,
+        prompt: str,
+        name: Optional[str] = None,
+    ):
+        super().__init__(name or f"ReactivePushDoor_{label}")
+        self.rt = rt
+        self.label = label
+        self.prompt = prompt
+        self._phase = "INIT"
+        self._nav: Optional[ReactiveNavigateNode] = None
+        self._seg: Optional[BumplessCartesianSegment] = None
+        self._jseg: Optional[BumplessJointSegment] = None
+        self._force_mon = SustainedForceMonitor(dt=rt.dt, sustain_s=0.05)
+        self._door_pos_map = np.zeros(3, dtype=np.float64)
+        self._push_dir_map = np.array([1.0, 0.0], dtype=np.float64)
+        self._push_dir_odom = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        self._goal_yaw = 0.0
+        self._d_before = -1.0
+        self._q_push_quat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        self._p_contact = np.zeros(3, dtype=np.float64)
+        self._q_arm_push = np.zeros(6, dtype=np.float64)
+        self._q_arm_push_ext = np.zeros(6, dtype=np.float64)
+        self._push_t0 = 0.0
+        self._crossed_start = -1.0
+        self._push_progress_hist = []
+        self._lateral_offsets = (0.0, -0.14, 0.14)
+        self._lateral_idx = 0
+        self._attempts_started = 0
+        self.last_reason = ""
+
+    def initialise(self, bb: Blackboard) -> None:
+        self._phase = "INIT"
+        self._nav = None
+        self._seg = None
+        self._jseg = None
+        self._force_mon.reset()
+        self._push_progress_hist = []
+        # On BT RetryWithRecovery retry, rotate lateral offset instead of repeating the same hinge-side point
+        self._lateral_idx = self._attempts_started % len(self._lateral_offsets)
+        self._attempts_started += 1
+        self.last_reason = ""
+
+    def _fail(self, bb: Blackboard, reason: str, code: str) -> Status:
+        self.last_reason = reason
+        self.rt.safe_abort_manip()
+        bb.log(self.name, Status.FAILURE, reason, code)
+        return Status.FAILURE
+
+    def _start_approach_for_offset(self, lat_offset_m: float) -> bool:
+        pose_map = self.rt.get_map_pose()
+        lat_vec = np.array([-self._push_dir_map[1], self._push_dir_map[0]], dtype=np.float64)
+        push_xy = self._door_pos_map[:2] + lat_vec * float(lat_offset_m)
+        standoff = 0.56
+        goal_xy = (
+            float(push_xy[0] - self._push_dir_map[0] * standoff),
+            float(push_xy[1] - self._push_dir_map[1] * standoff),
+        )
+        goal_yaw = float(math.atan2(self._push_dir_map[1], self._push_dir_map[0]))
+        self._goal_yaw = goal_yaw
+
+        p_dir = self._push_dir_map.copy()
+
+        def _door_ready(p: RobotPose) -> Tuple[bool, str]:
+            rel = np.array([push_xy[0] - p.x, push_xy[1] - p.y], dtype=np.float64)
+            d_plane = float(np.dot(rel, p_dir))
+            lat_err = abs(float(np.dot(rel, lat_vec)))
+            yerr = abs(wrap_pi(goal_yaw - p.yaw))
+            clr = self.rt.emap.exact_docking_clearance(p.x, p.y, p.yaw)
+            if 0.44 <= d_plane <= 0.66 and lat_err <= 0.24 and yerr <= 0.24 and clr >= 0.005:
+                return True, f"door_aligned(d={d_plane:.2f}m,lat={lat_err:.2f}m)"
+            return False, ""
+
+        self._nav = ReactiveNavigateNode(
+            self.rt,
+            goal_xy,
+            goal_yaw=goal_yaw,
+            timeout_s=18.0,
+            stop_condition=_door_ready,
+            stop_ref_xy=(float(push_xy[0]), float(push_xy[1])),
+            align_turn_within_m=0.85,
+            docking_mode=True,
+            name=f"DoorApproach_{self.label}",
+        )
+        self._phase = "APPROACH"
+        return True
+
+    def _step_cartesian_tick(
+        self,
+        gripper_des: float,
+        compliance: Optional[str],
+        force_stop_n: Optional[float],
+        safety_force_limit_n: float,
+    ) -> Tuple[str, str]:
+        n_steps = max(1, int(round(TICK_DT_S / self.rt.dt)))
+        for _ in range(n_steps):
+            p_ref = self._seg.next_ref()
+            arm_cmd = UnifiedArmCommand(
+                mode="cartesian",
+                ee_pos_world=p_ref,
+                ee_quat_wxyz=self._seg.quat_wxyz,
+                gripper_des=gripper_des,
+                compliance=compliance,
+            )
+            if not self.rt.step_unified((0.0, 0.0, 0.0), arm_cmd):
+                return "FAIL", "fallen"
+            fn = float(np.linalg.norm(self.rt.arm.last_ee_force))
+            if force_stop_n is not None and fn >= force_stop_n:
+                return "DONE", f"contact_engaged({fn:.1f}N)"
+            trig, fn_val = self._force_mon.update(fn, safety_force_limit_n)
+            if trig:
+                return "FAIL", f"force_collision({fn_val:.1f}N)"
+            if self._seg.done:
+                return "DONE", f"reached(ik_err={self.rt.arm.last_ik_err:.3f}m)"
+        return "RUNNING", ""
+
+    def update(self, bb: Blackboard) -> Status:
+        if self._phase == "INIT":
+            belief = self.rt.beliefs.get_target(self.label)
+            if belief is None:
+                q_mid = np.array([0.0, 0.80, -0.85, 0.35, 0.0, 0.0], dtype=np.float64)
+                st, reason, est = self.rt.skill_scan_and_ground(
+                    self.label, self.prompt, mode="door", arm_pose=q_mid, pan_angles_rad=(0.0, 0.35, -0.35)
+                )
+                if st != Status.SUCCESS or est is None:
+                    return self._fail(bb, f"door_ground_failed:{reason}", "TARGET_NOT_FOUND")
+                belief = self.rt.beliefs.get_target(self.label)
+            if belief is None:
+                return self._fail(bb, f"door_belief_missing({self.label})", "TARGET_NOT_FOUND")
+
+            pose_map = self.rt.get_map_pose()
+            self._door_pos_map = belief.pos_map.copy()
+            to_door = self._door_pos_map[:2] - np.array([pose_map.x, pose_map.y], dtype=np.float64)
+            nrm_xy = -np.array([belief.normal_map[0], belief.normal_map[1]], dtype=np.float64)
+            nn = float(np.linalg.norm(nrm_xy))
+            if nn > 0.25:
+                push_xy = nrm_xy / nn
+                if float(np.dot(push_xy, to_door)) < 0.0:
+                    push_xy = -push_xy
+            else:
+                td_n = float(np.linalg.norm(to_door))
+                push_xy = (to_door / td_n) if td_n > 1e-4 else np.array([math.cos(pose_map.yaw), math.sin(pose_map.yaw)])
+            self._push_dir_map = push_xy
+            self._start_approach_for_offset(self._lateral_offsets[self._lateral_idx])
+            return Status.RUNNING
+
+        if self._phase == "APPROACH":
+            st = self._nav.tick(bb)
+            if st == Status.RUNNING:
+                return Status.RUNNING
+            if st == Status.FAILURE:
+                # Even if exact docking stalled slightly off-center, allow engage if facing door & close
+                pose_map = self.rt.get_map_pose()
+                d_plane = float(np.dot(self._door_pos_map[:2] - np.array([pose_map.x, pose_map.y]), self._push_dir_map))
+                yerr = abs(wrap_pi(self._goal_yaw - pose_map.yaw))
+                if not (0.36 <= d_plane <= 0.78 and yerr <= 0.38):
+                    return self._fail(bb, f"door_approach_failed:{self._nav.last_reason}", "APPROACH_UNMET")
+
+            # Transition to StanceQPWBC and measure live door panel distance directly ahead via onboard LiDAR
+            self.rt.enter_stance_mode()
+            pose_odom = self.rt.odom.get_pose(self.rt.data)
+            push_odom_3 = self.rt.emap.map_vec_to_odom(np.array([self._push_dir_map[0], self._push_dir_map[1], 0.0]))
+            push_odom_3[2] = 0.0
+            pn = float(np.linalg.norm(push_odom_3))
+            if pn < 1e-4:
+                push_odom_3 = np.array([math.cos(pose_odom.yaw), math.sin(pose_odom.yaw), 0.0], dtype=np.float64)
+            else:
+                push_odom_3 /= pn
+            self._push_dir_odom = push_odom_3
+
+            ray_origin = np.array([pose_odom.x, pose_odom.y, pose_odom.z + 0.08], dtype=np.float64)
+            self._d_before, _ = self.rt.emap._raycast_excluding_robot(
+                self.rt.data, ray_origin, self._push_dir_odom, max_range=3.0
+            )
+            door_odom = self.rt.emap.map_point_to_odom(self._door_pos_map)
+            z_push = float(np.clip(door_odom[2], pose_odom.z + 0.08, pose_odom.z + 0.22))
+
+            # Shoulder position in odom frame for strict physical reach clamping (zero hardcoding)
+            cy, sy = math.cos(pose_odom.yaw), math.sin(pose_odom.yaw)
+            ax, ay, az = self.rt.spec.arm_base_in_torso
+            sh_odom = np.array([pose_odom.x + cy * ax - sy * ay, pose_odom.y + sy * ax + cy * ay, pose_odom.z + az])
+
+            if 0.34 <= self._d_before <= 0.92:
+                p_surf = np.array(
+                    [pose_odom.x + self._push_dir_odom[0] * self._d_before, pose_odom.y + self._push_dir_odom[1] * self._d_before, z_push],
+                    dtype=np.float64,
+                )
+            else:
+                p_surf = np.array([door_odom[0], door_odom[1], z_push], dtype=np.float64)
+
+            def _clamp_to_reach(p_w: np.ndarray, max_r: float) -> np.ndarray:
+                v = p_w - sh_odom
+                n = float(np.linalg.norm(v))
+                if n > max_r and n > 1e-6:
+                    return sh_odom + v * (max_r / n)
+                return p_w
+
+            max_reach = self.rt.spec.arm_reach_max - 0.03
+            p_pre = _clamp_to_reach(p_surf - self._push_dir_odom * 0.14, max_reach - 0.06)
+            self._p_contact = _clamp_to_reach(p_surf + self._push_dir_odom * 0.14, max_reach)
+            self._q_push_quat = build_approach_quat(self._push_dir_odom[:2], wrist_roll_rad=0.0, pitch_down_rad=0.0)
+
+            p_cur, _ = self.rt.arm.kin.fk(self.rt.data.qpos)
+            self._force_mon.reset()
+            self.rt.mode_guard.reset_admittance()
+            self._seg = BumplessCartesianSegment(p_cur, p_pre, self._q_push_quat, duration_s=0.65, dt=self.rt.dt)
+            self._phase = "ENGAGE_PREP"
+            return Status.RUNNING
+
+        if self._phase == "ENGAGE_PREP":
+            res, reason = self._step_cartesian_tick(-0.1, None, None, 45.0)
+            if res == "RUNNING":
+                return Status.RUNNING
+            if res == "FAIL":
+                return self._fail(bb, f"door_pre_failed:{reason}", "FORCE_COLLISION")
+            p_cur, _ = self.rt.arm.kin.fk(self.rt.data.qpos)
+            self._force_mon.reset()
+            self.rt.mode_guard.reset_admittance()
+            self._seg = BumplessCartesianSegment(p_cur, self._p_contact, self._q_push_quat, duration_s=0.75, dt=self.rt.dt)
+            self._phase = "ENGAGE_CONTACT"
+            return Status.RUNNING
+
+        if self._phase == "ENGAGE_CONTACT":
+            # Intentional contact engage: stop cleanly at 6.5 N touch, allow up to 55 N spring-door preload
+            res, reason = self._step_cartesian_tick(-0.1, "normal", 6.5, 55.0)
+            if res == "RUNNING":
+                return Status.RUNNING
+            if res == "FAIL":
+                return self._fail(bb, f"door_contact_failed:{reason}", "FORCE_COLLISION")
+
+            # Latch contact posture AND solve extended forward push target (~0.68 m ahead of base_link,
+            # well ahead of the Go2 nose so the arm swings the door leaf past 60 deg before the torso enters!)
+            self._q_arm_push = self.rt.data.qpos[self.rt.arm.kin.arm_qpos_idx].copy()
+            pose_odom = self.rt.odom.get_pose(self.rt.data)
+            p_ee_now, _ = self.rt.arm.kin.fk(self.rt.data.qpos)
+            p_ext_w = np.array(
+                [
+                    pose_odom.x + self._push_dir_odom[0] * (self.rt.spec.arm_base_in_torso[0] + self.rt.spec.arm_reach_max - 0.06),
+                    pose_odom.y + self._push_dir_odom[1] * (self.rt.spec.arm_base_in_torso[0] + self.rt.spec.arm_reach_max - 0.06),
+                    float(np.clip(p_ee_now[2], pose_odom.z + 0.10, pose_odom.z + 0.22)),
+                ],
+                dtype=np.float64,
+            )
+            q_ext, _ = self.rt.arm.kin.ik(
+                self.rt.data.qpos, p_ext_w, target_quat_wxyz=self._q_push_quat, q_init=self._q_arm_push, n_iters=25
+            )
+            self._q_arm_push_ext = q_ext.copy()
+            self.rt.exit_stance_mode()
+            self._push_t0 = self.rt.sim_time
+            pose_map = self.rt.get_map_pose()
+            self._crossed_start = float(
+                np.dot(np.array([pose_map.x, pose_map.y]) - self._door_pos_map[:2], self._push_dir_map)
+            )
+            self._push_progress_hist = [(self._push_t0, self._crossed_start)]
+            print(
+                f"  [DOOR t={self.rt.sim_time:.2f}s] engaged ({reason}), starting whole-body push "
+                f"(d_before={self._d_before:.2f}m, lat_off={self._lateral_offsets[self._lateral_idx]:+.2f}m)",
+                flush=True,
+            )
+            self._phase = "WHOLE_BODY_PUSH"
+            return Status.RUNNING
+
+        if self._phase == "WHOLE_BODY_PUSH":
+            n_steps = max(1, int(round(TICK_DT_S / self.rt.dt)))
+            pose_map = self.rt.get_map_pose()
+            yerr = wrap_pi(self._goal_yaw - pose_map.yaw)
+            cmd = (0.42, 0.0, float(np.clip(1.3 * yerr, -0.35, 0.35)))
+            elapsed = self.rt.sim_time - self._push_t0
+            # Concurrently extend arm forward over first 1.5 s while base walks forward (coupled stroke!)
+            a_ext = min(1.0, max(0.0, elapsed / 1.5))
+            a_smooth = 0.5 - 0.5 * math.cos(math.pi * a_ext)
+            q_arm_ref = (1.0 - a_smooth) * self._q_arm_push + a_smooth * self._q_arm_push_ext
+            arm_cmd = UnifiedArmCommand(mode="joint", q_ref=q_arm_ref, gripper_des=-0.1)
+            for _ in range(n_steps):
+                if not self.rt.step_unified(cmd, arm_cmd):
+                    return self._fail(bb, "fallen_during_door_push", "FALLEN")
+
+            elapsed = self.rt.sim_time - self._push_t0
+            pose_map = self.rt.get_map_pose()
+            pose_odom = self.rt.odom.get_pose(self.rt.data)
+            crossed_m = float(
+                np.dot(np.array([pose_map.x, pose_map.y]) - self._door_pos_map[:2], self._push_dir_map)
+            )
+            self._push_progress_hist.append((self.rt.sim_time, crossed_m))
+            d_front, _ = self.rt.emap._raycast_excluding_robot(
+                self.rt.data,
+                np.array([pose_odom.x, pose_odom.y, pose_odom.z + 0.08], dtype=np.float64),
+                self._push_dir_odom,
+                max_range=3.0,
+            )
+            door_opened_ahead = (d_front < 0.0) or (d_front > 1.30) or (self._d_before > 0.0 and (d_front - self._d_before) > 0.40)
+            door_opening_actively = (self._d_before > 0.0 and d_front > self._d_before + 0.14)
+
+            # Done pushing once chassis is past the doorway plane or clear opening achieved
+            if crossed_m > 0.25 or (elapsed >= 2.0 and crossed_m > 0.0 and door_opened_ahead) or elapsed >= 5.2:
+                q_cur = self.rt.data.qpos[self.rt.arm.kin.arm_qpos_idx].copy()
+                self._jseg = BumplessJointSegment(q_cur, self.rt.Q_ARM_PERISCOPE, duration_s=0.80, dt=self.rt.dt)
+                self._phase = "TRAVERSE_RETRACT"
+                return Status.RUNNING
+
+            # Windowed stall / hinge-side jam detection: if forward progress over the last 1.2 s < 0.05 m
+            # while still behind the closed doorway plane and door isn't actively opening, shift laterally!
+            recent_prog = 999.0
+            for t_prev, c_prev in self._push_progress_hist:
+                if (self.rt.sim_time - t_prev) <= 1.25:
+                    recent_prog = crossed_m - c_prev
+                    break
+            if elapsed >= 2.1 and recent_prog < 0.05 and crossed_m < -0.10 and not door_opened_ahead and not door_opening_actively:
+                self.rt.safe_abort_manip()
+                self._lateral_idx += 1
+                if self._lateral_idx < len(self._lateral_offsets):
+                    print(
+                        f"  [DOOR t={self.rt.sim_time:.2f}s] push stalled (crossed={crossed_m:.2f}m, 1s_prog={recent_prog:.2f}m), "
+                        f"re-approaching with lateral offset {self._lateral_offsets[self._lateral_idx]:+.2f}m",
+                        flush=True,
+                    )
+                    self.rt.skill_backup_escape(duration_s=0.7)
+                    self._start_approach_for_offset(self._lateral_offsets[self._lateral_idx])
+                    return Status.RUNNING
+                return self._fail(
+                    bb,
+                    f"door_push_stalled(crossed={crossed_m:.2f}m,d_front={d_front:.2f}m)",
+                    "APPROACH_STALLED",
+                )
+            return Status.RUNNING
+
+        if self._phase == "TRAVERSE_RETRACT":
+            n_steps = max(1, int(round(TICK_DT_S / self.rt.dt)))
+            pose_map = self.rt.get_map_pose()
+            yerr = wrap_pi(self._goal_yaw - pose_map.yaw)
+            cmd = (0.24, 0.0, float(np.clip(1.2 * yerr, -0.30, 0.30)))
+            for _ in range(n_steps):
+                q_ref = self._jseg.next_ref()
+                arm_cmd = UnifiedArmCommand(mode="joint", q_ref=q_ref, gripper_des=0.0)
+                if not self.rt.step_unified(cmd, arm_cmd):
+                    return self._fail(bb, "fallen_during_door_retract", "FALLEN")
+                if self._jseg.done:
+                    break
+            if not self._jseg.done:
+                return Status.RUNNING
+
+            self.rt.settle(0.25)
+            pose_after = self.rt.odom.get_pose(self.rt.data)
+            pose_after_map = self.rt.emap.update_from_sensors(self.rt.data, pose_after)
+            d_after, _ = self.rt.emap._raycast_excluding_robot(
+                self.rt.data,
+                np.array([pose_after.x, pose_after.y, pose_after.z + 0.08], dtype=np.float64),
+                self._push_dir_odom,
+                max_range=3.0,
+            )
+            crossed_m = float(
+                np.dot(np.array([pose_after_map.x, pose_after_map.y]) - self._door_pos_map[:2], self._push_dir_map)
+            )
+            cleared = (
+                (crossed_m > 0.05)
+                or (d_after < 0.0)
+                or (self._d_before > 0.0 and (d_after - self._d_before) > 0.35)
+                or (d_after > 1.2)
+            )
+            if not cleared:
+                return self._fail(
+                    bb,
+                    f"door_still_blocked(d_before={self._d_before:.2f},d_after={d_after:.2f},crossed={crossed_m:.2f}m)",
+                    "DOOR_BLOCKED",
+                )
+            self.last_reason = f"door_opened(d_before={self._d_before:.2f},d_after={d_after:.2f},crossed={crossed_m:.2f}m)"
+            print(f"  [DOOR t={self.rt.sim_time:.2f}s] SUCCESS {self.last_reason}", flush=True)
+            bb.log(self.name, Status.SUCCESS, self.last_reason)
+            return Status.SUCCESS
+
+        return Status.FAILURE
+
+    def terminate(self, bb: Blackboard, new_status: Status) -> None:
+        if self._nav is not None:
+            self._nav.halt(bb)
+        if new_status != Status.SUCCESS and self._phase not in ("INIT", "APPROACH"):
             self.rt.safe_abort_manip()

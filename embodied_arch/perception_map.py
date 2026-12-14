@@ -307,11 +307,15 @@ class ElevationESDFMap:
         self.observed: np.ndarray = np.zeros((1, 1), dtype=bool)
         self.z_ground: np.ndarray = np.full((1, 1), np.nan, dtype=np.float32)
         self.cliff_mask: np.ndarray = np.zeros((1, 1), dtype=bool)
+        # Z-stratified RGB-D overhang/tabletop layer (z in [0.42, 1.15] m) for tall thin-legged tables
+        self.z_overhang: np.ndarray = np.full((1, 1), np.nan, dtype=np.float32)
+        self.overhang_hits: np.ndarray = np.zeros((1, 1), dtype=np.float32)
         self._esdf_cache: Optional[np.ndarray] = None
         self._esdf_dirty: bool = True
         self._initialized: bool = False
 
         self.scene_graph = SemanticSceneGraph()
+        self.on_pgo_correction: Optional[Any] = None
         self._geomid_out = np.zeros(1, dtype=np.int32)
         self._geomgroup = np.array([1, 1, 1, 0, 0, 0], dtype=np.uint8)
         # SLAM front-end odom -> map pose correction (updated via ESDF scan matching & PGO)
@@ -324,6 +328,7 @@ class ElevationESDFMap:
         # Rolling window of raw LiDAR obstacle points in map frame for exact sub-grid docking clearance
         self._recent_obs_ring: deque = deque(maxlen=4)
         self._recent_obs_pts_map: np.ndarray = np.zeros((0, 2), dtype=np.float64)
+        self._rgbd_overhang_pts_map: np.ndarray = np.zeros((0, 2), dtype=np.float64)
 
     @property
     def keyframe_count(self) -> int:
@@ -347,6 +352,8 @@ class ElevationESDFMap:
         self.observed = np.zeros((self.nx, self.ny), dtype=bool)
         self.z_ground = np.full((self.nx, self.ny), np.nan, dtype=np.float32)
         self.cliff_mask = np.zeros((self.nx, self.ny), dtype=bool)
+        self.z_overhang = np.full((self.nx, self.ny), np.nan, dtype=np.float32)
+        self.overhang_hits = np.zeros((self.nx, self.ny), dtype=np.float32)
         self._esdf_cache = None
         self._esdf_dirty = True
         self._initialized = True
@@ -358,6 +365,7 @@ class ElevationESDFMap:
         self.scene_graph.clear()
         self._recent_obs_ring.clear()
         self._recent_obs_pts_map = np.zeros((0, 2), dtype=np.float64)
+        self._rgbd_overhang_pts_map = np.zeros((0, 2), dtype=np.float64)
 
     def apply_slam_correction(self, odom_pose: RobotPose) -> RobotPose:
         """Transform raw (possibly drifting) odometry pose into SLAM map frame."""
@@ -390,6 +398,12 @@ class ElevationESDFMap:
         dy = p[1] - self.corr_y
         return np.array([cy * dx + sy * dy, -sy * dx + cy * dy, p[2]], dtype=np.float64)
 
+    def map_vec_to_odom(self, vec_map: np.ndarray) -> np.ndarray:
+        """Rotate a 3D direction vector from SLAM map frame back into odometry/world frame."""
+        v = np.asarray(vec_map, dtype=np.float64).reshape(3)
+        cy, sy = math.cos(self.corr_yaw), math.sin(self.corr_yaw)
+        return np.array([cy * v[0] + sy * v[1], -sy * v[0] + cy * v[1], v[2]], dtype=np.float64)
+
     def _ensure_covers(self, x: float, y: float, margin_m: float = 1.2) -> None:
         """Dynamically expand the 2.5D grid if (x, y) nears any boundary."""
         if not self._initialized:
@@ -409,6 +423,8 @@ class ElevationESDFMap:
         new_obs = np.zeros((new_nx, new_ny), dtype=bool)
         new_zg = np.full((new_nx, new_ny), np.nan, dtype=np.float32)
         new_cl = np.zeros((new_nx, new_ny), dtype=bool)
+        new_ov = np.full((new_nx, new_ny), np.nan, dtype=np.float32)
+        new_ovh = np.zeros((new_nx, new_ny), dtype=np.float32)
 
         sx = slice(add_x_neg, add_x_neg + self.nx)
         sy = slice(add_y_neg, add_y_neg + self.ny)
@@ -416,6 +432,8 @@ class ElevationESDFMap:
         new_obs[sx, sy] = self.observed
         new_zg[sx, sy] = self.z_ground
         new_cl[sx, sy] = self.cliff_mask
+        new_ov[sx, sy] = self.z_overhang
+        new_ovh[sx, sy] = self.overhang_hits
 
         self.origin_x -= add_x_neg * self.res
         self.origin_y -= add_y_neg * self.res
@@ -425,6 +443,8 @@ class ElevationESDFMap:
         self.observed = new_obs
         self.z_ground = new_zg
         self.cliff_mask = new_cl
+        self.z_overhang = new_ov
+        self.overhang_hits = new_ovh
         self._esdf_dirty = True
 
     def world_to_grid(self, x: float, y: float) -> Tuple[int, int]:
@@ -577,17 +597,44 @@ class ElevationESDFMap:
         pitch_rings_deg = (-10.0, 0.0, 12.0)
         body_scans: List[Tuple[float, float, float, bool]] = []
         horiz_body_hits: List[Tuple[float, float]] = []
+        down_dir_probe = np.array([0.0, 0.0, -1.0], dtype=np.float64)
         for pitch_deg in pitch_rings_deg:
             pr = math.radians(pitch_deg)
             cp, sp = math.cos(pr), math.sin(pr)
             for i in range(self.lidar_n_az):
                 az_b = 2.0 * math.pi * i / self.lidar_n_az
                 az_w = phys_yaw + az_b
-                rdir_w = np.array([cp * math.cos(az_w), cp * math.sin(az_w), sp], dtype=np.float64)
+                ca_w, sa_w = math.cos(az_w), math.sin(az_w)
+                rdir_w = np.array([cp * ca_w, cp * sa_w, sp], dtype=np.float64)
                 d, _ = self._raycast_excluding_robot(data, phys_p, rdir_w, self.lidar_max_range_m)
                 if d > 0.0:
-                    z_rel = (float(phys_p[2]) + d * sp) - phys_ground_z
+                    z_hit = float(phys_p[2]) + d * sp
+                    z_rel = z_hit - phys_ground_z
                     is_obs = (0.10 <= z_rel <= self.spec.body_height_above_ground + 0.18)
+                    # Slope-aware traversability check: a gentle ramp (<= 18 deg) rising above 0.10 m
+                    # is continuous walkable terrain, NOT a vertical wall!
+                    if is_obs and z_rel <= float(self.spec.max_step_height):
+                        hx_w = float(phys_p[0]) + d * cp * ca_w
+                        hy_w = float(phys_p[1]) + d * cp * sa_w
+                        probe_z_top = z_hit + 0.35
+                        d_b, _ = self._raycast_excluding_robot(
+                            data,
+                            np.array([hx_w - 0.14 * ca_w, hy_w - 0.14 * sa_w, probe_z_top], dtype=np.float64),
+                            down_dir_probe,
+                            max_range=0.80,
+                        )
+                        d_f, _ = self._raycast_excluding_robot(
+                            data,
+                            np.array([hx_w + 0.14 * ca_w, hy_w + 0.14 * sa_w, probe_z_top], dtype=np.float64),
+                            down_dir_probe,
+                            max_range=0.80,
+                        )
+                        if d_b > 0.0 and d_f > 0.0:
+                            z_b = probe_z_top - d_b
+                            z_f = probe_z_top - d_f
+                            slope = abs(z_f - z_b) / 0.28
+                            if slope <= 0.34 and abs(z_b - z_hit) <= 0.085 and abs(z_f - z_hit) <= 0.085:
+                                is_obs = False
                     body_scans.append((az_b, pr, d, is_obs))
                     if abs(pitch_deg) < 1.0 and is_obs:
                         horiz_body_hits.append((d * cp * math.cos(az_b), d * cp * math.sin(az_b)))
@@ -697,6 +744,8 @@ class ElevationESDFMap:
                 self._rebuild_occupancy_from_keyframes()
                 new_poses = [kf.pose for kf in self.slam_backend.keyframes]
                 self.scene_graph.apply_pose_graph_correction(old_poses, new_poses)
+                if self.on_pgo_correction is not None:
+                    self.on_pgo_correction(old_poses, new_poses)
                 pose = self.apply_slam_correction(odom_pose)
 
         self._esdf_dirty = True
@@ -888,7 +937,145 @@ class ElevationESDFMap:
                 ix, iy = self.world_to_grid(x + c * bx, y + s * bx)
                 if self.cliff_mask[ix, iy]:
                     return -0.10
+
+        # Respect RGB-D overhang tabletops in Go2 head/shoulder collision band (0.38..0.76 m)
+        if len(self._rgbd_overhang_pts_map) > 0:
+            ox_w = self._rgbd_overhang_pts_map[:, 0] - float(x)
+            oy_w = self._rgbd_overhang_pts_map[:, 1] - float(y)
+            olx = c * ox_w + s * oy_w
+            oly = -s * ox_w + c * oy_w
+            oqx = np.abs(olx) - hx
+            oqy = np.abs(oly) - hy
+            o_out = np.hypot(np.maximum(oqx, 0.0), np.maximum(oqy, 0.0))
+            o_in = np.minimum(np.maximum(oqx, oqy), 0.0)
+            min_ov_clr = float(np.min(o_out + o_in))
+            min_obs_clr = min(min_obs_clr, min_ov_clr)
         return min_obs_clr
+
+    def fuse_rgbd_depth(
+        self,
+        data: mujoco.MjData,
+        camera_name: str,
+        depth: np.ndarray,
+        odom_pose: RobotPose,
+        stride: int = 8,
+        max_range_m: float = 2.6,
+    ) -> None:
+        """Fuse strided RGB-D depth into the unified map's Z-stratified chassis & overhang layers.
+
+        Closes the LiDAR vertical blind-spot for tall thin-legged tables (overhangs at z=0.42..1.15m)
+        and low obstacles without creating a second competing SLAM map.
+        """
+        if not self._initialized or depth is None or depth.ndim != 2:
+            return
+        cam_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, camera_name)
+        if cam_id < 0:
+            return
+        H, W = depth.shape
+        fovy_rad = math.radians(float(self.model.cam_fovy[cam_id]))
+        fy = 0.5 * H / math.tan(0.5 * fovy_rad)
+        fx = fy
+        cx = 0.5 * (W - 1.0)
+        cy = 0.5 * (H - 1.0)
+
+        s = max(2, int(stride))
+        sub = depth[::s, ::s]
+        vs, us = np.mgrid[0:H:s, 0:W:s]
+        valid = np.isfinite(sub) & (sub > 0.32) & (sub < float(max_range_m))
+        if not np.any(valid):
+            return
+        d = sub[valid].astype(np.float64)
+        x_cam = (us[valid] - cx) * d / fx
+        y_cam = -(vs[valid] - cy) * d / fy
+        z_cam = -d
+        pts_cam = np.stack([x_cam, y_cam, z_cam], axis=-1)
+
+        cam_pos = np.asarray(data.cam_xpos[cam_id], dtype=np.float64)
+        cam_rot = np.asarray(data.cam_xmat[cam_id], dtype=np.float64).reshape(3, 3)
+        pts_odom = cam_pos[None, :] + pts_cam @ cam_rot.T
+
+        # Exclude points inside robot's own footprint cylinder
+        dx_r = pts_odom[:, 0] - odom_pose.x
+        dy_r = pts_odom[:, 1] - odom_pose.y
+        non_self = (dx_r * dx_r + dy_r * dy_r) > (0.34 * 0.34)
+        pts_odom = pts_odom[non_self]
+        if len(pts_odom) == 0:
+            return
+
+        # Vectorized odom -> SLAM map transform
+        cy_c, sy_c = math.cos(self.corr_yaw), math.sin(self.corr_yaw)
+        mx = cy_c * pts_odom[:, 0] - sy_c * pts_odom[:, 1] + self.corr_x
+        my = sy_c * pts_odom[:, 0] + cy_c * pts_odom[:, 1] + self.corr_y
+        mz = pts_odom[:, 2]
+
+        ground_z = odom_pose.z - self.spec.nominal_base_z
+        z_rel = mz - ground_z
+
+        # 1. Chassis-band vertical补盲 (0.12..0.46 m): lightly reinforce ESDF for thin legs/low boxes
+        #    while ignoring points lying on known traversable slopes/ramps (z_ground without cliff)
+        chassis_mask = (z_rel >= 0.12) & (z_rel <= self.spec.body_height_above_ground + 0.14)
+        if np.any(chassis_mask):
+            cx_m, cy_m, cz_m = mx[chassis_mask], my[chassis_mask], mz[chassis_mask]
+            ix = np.floor((cx_m - self.origin_x) / self.res).astype(int)
+            iy = np.floor((cy_m - self.origin_y) / self.res).astype(int)
+            in_b = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
+            if np.any(in_b):
+                ux, uy, uz = ix[in_b], iy[in_b], cz_m[in_b]
+                zg = self.z_ground[ux, uy]
+                on_ramp = (~np.isnan(zg)) & (~self.cliff_mask[ux, uy]) & (np.abs(uz - zg) < 0.065)
+                ux, uy = ux[~on_ramp], uy[~on_ramp]
+                if len(ux) > 0:
+                    self.observed[ux, uy] = True
+                    # Only reinforce gently (capped at 1.4) so transient objects clear fast with LiDAR
+                    np.maximum.at(self.log_odds, (ux, uy), 0.35)
+                    self.log_odds[ux, uy] = np.minimum(2.2, self.log_odds[ux, uy] + 0.25)
+                    self._esdf_dirty = True
+
+        # 2. Overhang / tall-table layer (0.46..1.15 m): record tabletop heights & head-collision band
+        ov_mask = (z_rel >= 0.46) & (z_rel <= 1.15)
+        if np.any(ov_mask):
+            ox_m, oy_m, oz_m = mx[ov_mask], my[ov_mask], mz[ov_mask]
+            ix = np.floor((ox_m - self.origin_x) / self.res).astype(int)
+            iy = np.floor((oy_m - self.origin_y) / self.res).astype(int)
+            in_b = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
+            if np.any(in_b):
+                ux, uy, uz = ix[in_b], iy[in_b], oz_m[in_b].astype(np.float32)
+                for gx, gy, gz in zip(ux.tolist(), uy.tolist(), uz.tolist()):
+                    prev_z = self.z_overhang[gx, gy]
+                    if np.isnan(prev_z):
+                        self.z_overhang[gx, gy] = gz
+                    else:
+                        self.z_overhang[gx, gy] = max(float(prev_z), gz)
+                    self.overhang_hits[gx, gy] = min(10.0, float(self.overhang_hits[gx, gy]) + 1.0)
+            # Track overhang points inside Go2 head/shoulder collision height (0.46..0.78 m) for docking safety
+            head_band = (z_rel >= 0.46) & (z_rel <= 0.78)
+            if np.any(head_band):
+                hx_m, hy_m = mx[head_band], my[head_band]
+                # Keep only cells that are NOT already solid chassis obstacles (true overhangs)
+                new_pts = np.column_stack([hx_m, hy_m])
+                if len(new_pts) > 120:
+                    step = max(1, len(new_pts) // 120)
+                    new_pts = new_pts[::step]
+                if len(self._rgbd_overhang_pts_map) == 0:
+                    self._rgbd_overhang_pts_map = new_pts
+                else:
+                    merged = np.vstack([self._rgbd_overhang_pts_map[-180:], new_pts])
+                    self._rgbd_overhang_pts_map = merged
+
+    def query_overhang_z(self, x: float, y: float, radius_m: float = 0.14) -> float:
+        """Return max observed RGB-D overhang/tabletop height (m) near (x, y), or NaN if none."""
+        if not self._initialized:
+            return float("nan")
+        ix, iy = self.world_to_grid(x, y)
+        r = max(1, int(math.ceil(float(radius_m) / self.res)))
+        x0, x1 = max(0, ix - r), min(self.nx, ix + r + 1)
+        y0, y1 = max(0, iy - r), min(self.ny, iy + r + 1)
+        sub_z = self.z_overhang[x0:x1, y0:y1]
+        sub_h = self.overhang_hits[x0:x1, y0:y1]
+        valid = (~np.isnan(sub_z)) & (sub_h >= 2.0)
+        if not np.any(valid):
+            return float("nan")
+        return float(np.max(sub_z[valid]))
 
     def find_frontiers(self, robot_xy: Tuple[float, float], min_cluster_cells: int = 4) -> List[Tuple[float, float]]:
         """Detect exploration frontiers (boundaries between observed free space and unknown space)."""
